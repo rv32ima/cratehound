@@ -13,7 +13,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 const FFT_SIZE: usize = 4096;
-const FRAMES_PER_TRACK: usize = 10;
+const FRAMES_PER_TRACK: usize = 20;
 
 #[derive(Debug, Clone)]
 pub enum TrackVerdict {
@@ -201,11 +201,16 @@ fn analyze_flac_file(path: &Path, cfg: &TranscodeCheckConfig) -> Result<TrackVer
         return Ok(TrackVerdict::Inconclusive);
     }
 
-    let power = average_power_spectrum(&mono);
-    Ok(classify_spectrum(&power, sample_rate, cfg))
+    Ok(classify_mono_track(&mono, sample_rate, cfg))
 }
 
-fn average_power_spectrum(mono: &[f32]) -> Vec<f64> {
+/// Evaluates each Hann-windowed FFT frame independently so loud hard-clipped
+/// choruses cannot mask dead-black lossy brickwall shelves in quieter sections.
+pub fn classify_mono_track(
+    mono: &[f32],
+    sample_rate: u32,
+    cfg: &TranscodeCheckConfig,
+) -> TrackVerdict {
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(FFT_SIZE);
 
@@ -213,14 +218,17 @@ fn average_power_spectrum(mono: &[f32]) -> Vec<f64> {
         .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / (FFT_SIZE as f32 - 1.0)).cos()))
         .collect();
 
-    let start_offset = mono.len() / 5;
-    let end_offset = (mono.len() * 4) / 5;
+    let start_offset = (mono.len() * 15) / 100;
+    let end_offset = (mono.len() * 85) / 100;
     let span = end_offset.saturating_sub(start_offset).saturating_sub(FFT_SIZE);
     let num_frames = FRAMES_PER_TRACK.min((span / FFT_SIZE).max(1));
 
     let half = FFT_SIZE / 2;
-    let mut power_acc = vec![0.0f64; half];
     let mut buf = vec![Complex::new(0.0f32, 0.0f32); FFT_SIZE];
+    let mut power = vec![0.0f64; half];
+
+    let mut active_frames = 0usize;
+    let mut transcode_cutoffs = Vec::new();
 
     for f in 0..num_frames {
         let pos = if num_frames == 1 {
@@ -238,12 +246,33 @@ fn average_power_spectrum(mono: &[f32]) -> Vec<f64> {
         let norm = (FFT_SIZE as f64) * 0.5;
         for k in 0..half {
             let mag = (buf[k].norm() as f64) / norm;
-            power_acc[k] += mag * mag;
+            power[k] = mag * mag;
+        }
+
+        match classify_spectrum(&power, sample_rate, cfg) {
+            TrackVerdict::Lossless => active_frames += 1,
+            TrackVerdict::Inconclusive => {}
+            TrackVerdict::SuspectedTranscode { cutoff_hz } => {
+                active_frames += 1;
+                transcode_cutoffs.push(cutoff_hz);
+            }
         }
     }
 
-    let denom = num_frames.max(1) as f64;
-    power_acc.into_iter().map(|p| p / denom).collect()
+    if active_frames == 0 {
+        return TrackVerdict::Inconclusive;
+    }
+
+    // If at least 30% of active frames show a brickwall shelf, flag the track.
+    if transcode_cutoffs.len() * 10 >= active_frames * 3 {
+        transcode_cutoffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median_cutoff = transcode_cutoffs[transcode_cutoffs.len() / 2];
+        TrackVerdict::SuspectedTranscode {
+            cutoff_hz: median_cutoff,
+        }
+    } else {
+        TrackVerdict::Lossless
+    }
 }
 
 pub fn classify_spectrum(
@@ -272,22 +301,23 @@ pub fn classify_spectrum(
         return TrackVerdict::Inconclusive;
     }
 
-    // Scan for a sharp brickwall drop below cfg.min_cutoff_hz (e.g. MP3 128/192/V2/V0).
+    // Scan for a sharp narrow-band brickwall drop below cfg.min_cutoff_hz.
     let mut fc = 15_500.0;
     let max_fc = cfg.min_cutoff_hz.min(nyquist - 1_500.0);
     while fc <= max_fc {
-        let below_db = band_db(fc - 1_500.0, fc - 300.0);
-        let above_hi = (fc + 3_000.0).min(nyquist - 400.0);
-        let above_db = band_db(fc + 500.0, above_hi);
+        let below_db = band_db(fc - 1_200.0, fc - 200.0);
+        let above_hi = (fc + 2_000.0).min(nyquist - 400.0);
+        let above_db = band_db(fc + 300.0, above_hi);
         let cliff = below_db - above_db;
 
-        if below_db >= cfg.min_reference_db
-            && cliff >= cfg.min_cliff_db
-            && above_db <= cfg.max_noise_floor_db
-        {
+        let classic_shelf = cliff >= cfg.min_cliff_db && above_db <= cfg.max_noise_floor_db;
+        // Even hard-clipped fake FLACs show a razor-sharp >= 25 dB vertical drop right at the cutoff.
+        let clipped_shelf = cliff >= 25.0 && above_db <= -55.0;
+
+        if below_db >= cfg.min_reference_db && (classic_shelf || clipped_shelf) {
             return TrackVerdict::SuspectedTranscode { cutoff_hz: fc };
         }
-        fc += 500.0;
+        fc += 250.0;
     }
 
     TrackVerdict::Lossless
@@ -323,9 +353,8 @@ mod tests {
     fn real_broadband_signal_passes() {
         let cfg = TranscodeCheckConfig::default();
         let sig = synth_signal(44_100, 3, 21_500.0);
-        let spec = average_power_spectrum(&sig);
         assert!(matches!(
-            classify_spectrum(&spec, 44_100, &cfg),
+            classify_mono_track(&sig, 44_100, &cfg),
             TrackVerdict::Lossless
         ));
     }
@@ -334,8 +363,7 @@ mod tests {
     fn brickwall_16khz_transcode_is_caught() {
         let cfg = TranscodeCheckConfig::default();
         let sig = synth_signal(44_100, 3, 15_800.0);
-        let spec = average_power_spectrum(&sig);
-        match classify_spectrum(&spec, 44_100, &cfg) {
+        match classify_mono_track(&sig, 44_100, &cfg) {
             TrackVerdict::SuspectedTranscode { cutoff_hz } => {
                 assert!((15_500.0..=17_000.0).contains(&cutoff_hz));
             }
@@ -344,12 +372,28 @@ mod tests {
     }
 
     #[test]
+    fn clipped_16khz_transcode_is_caught() {
+        let cfg = TranscodeCheckConfig::default();
+        let mut sig = synth_signal(44_100, 4, 15_800.0);
+        // Hard-clip the middle third (simulating a redlined chorus splashing harmonics >16 kHz).
+        let len = sig.len();
+        for sample in &mut sig[len / 3..(len * 2) / 3] {
+            *sample = (*sample * 4.0).clamp(-1.0, 1.0);
+        }
+        match classify_mono_track(&sig, 44_100, &cfg) {
+            TrackVerdict::SuspectedTranscode { cutoff_hz } => {
+                assert!((15_500.0..=17_000.0).contains(&cutoff_hz));
+            }
+            other => panic!("expected SuspectedTranscode on clipped 16kHz rip, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn dark_lofi_signal_is_inconclusive_not_false_positive() {
         let cfg = TranscodeCheckConfig::default();
         let sig = synth_signal(44_100, 3, 8_000.0);
-        let spec = average_power_spectrum(&sig);
         assert!(matches!(
-            classify_spectrum(&spec, 44_100, &cfg),
+            classify_mono_track(&sig, 44_100, &cfg),
             TrackVerdict::Inconclusive
         ));
     }
