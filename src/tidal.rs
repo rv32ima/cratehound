@@ -162,21 +162,18 @@ impl TidalClient {
         })?;
 
         let target = normalize_tidal_target(tidal_album_id_or_url);
-        let template = format!(
-            "{}/{{album.artist}}/{{album.title}}/{{item.number:02d}} - {{item.title}}",
-            staging_dir.display()
-        );
+        let staging_str = staging_dir.display().to_string();
 
         let output = Command::new(&self.cfg.tiddl_bin)
             .env("TIDDL_PATH", &self.cfg.tiddl_path)
             .args([
                 "download",
+                "--track-quality",
+                &self.cfg.quality,
+                "--path",
+                &staging_str,
                 "url",
                 &target,
-                "--quality",
-                &self.cfg.quality,
-                "-o",
-                &template,
             ])
             .output()
             .await
