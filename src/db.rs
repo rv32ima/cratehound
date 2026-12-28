@@ -847,6 +847,27 @@ impl Database {
         Ok(count.max(0) as usize)
     }
 
+    pub fn active_download_count_for_source(&self, source: &str) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM downloads WHERE source = ?1 AND status IN ('queued', 'downloading')",
+            params![source],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    pub fn downloads_in_last_secs(&self, source: &str, secs: i64) -> Result<u32> {
+        let since = (Utc::now() - Duration::seconds(secs)).to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM downloads WHERE source = ?1 AND started_at >= ?2",
+            params![source, since],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as u32)
+    }
+
     pub fn list_downloads(&self, active_only: bool, limit: i64) -> Result<Vec<DownloadRecord>> {
         let conn = self.conn.lock().unwrap();
         let where_clause = if active_only {

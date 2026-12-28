@@ -61,7 +61,7 @@ async fn main() -> Result<()> {
         None
     };
     let tidal = TidalClient::new(cfg.tidal.clone())?;
-    let limiter = SearchRateLimiter::new(cfg.rate_limit.clone(), db.clone());
+    let limiter = SearchRateLimiter::new(cfg.rate_limit.clone(), cfg.tidal.clone(), db.clone());
 
     let state = AppState {
         cfg: cfg.clone(),

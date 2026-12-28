@@ -11,6 +11,19 @@ export interface TidalHealth {
   error: string | null;
 }
 
+export interface TidalRateLimitStatus {
+  circuit_open: boolean;
+  circuit_open_until: string | null;
+  downloads_last_hour: number;
+  max_downloads_per_hour: number;
+  downloads_last_day: number;
+  max_downloads_per_day: number;
+  active_downloads: number;
+  max_concurrent_downloads: number;
+  ready: boolean;
+  block_reason: string | null;
+}
+
 export interface RateLimitStatus {
   paused: boolean;
   circuit_open: boolean;
@@ -23,6 +36,7 @@ export interface RateLimitStatus {
   next_allowed_at: string | null;
   ready_for_slskd: boolean;
   block_reason: string | null;
+  tidal: TidalRateLimitStatus;
 }
 
 export interface StatusCounts {

@@ -205,6 +205,14 @@ impl AppState {
                 }
                 Err(e) => {
                     let msg = format!("tiddl download failed: {e}");
+                    let is_429 = msg.contains("429") || msg.to_lowercase().contains("too many requests");
+                    if state.limiter.record_tidal_failure(is_429) {
+                        state.db.log_event(
+                            "error",
+                            Some(album_id),
+                            "tidal circuit breaker tripped after tiddl error / 429",
+                        );
+                    }
                     let _ = state.db.finish_download(dl_id, "failed", Some(&msg));
                     let _ = state.db.set_album_status(album_id, "failed", Some(&msg));
                     state.db.log_event("error", Some(album_id), &msg);
@@ -269,17 +277,13 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                 if !state.tidal.is_enabled() {
                     continue;
                 }
-                if !state
-                    .limiter
-                    .can_search_tidal(state.cfg.tidal.min_search_interval_secs)
-                {
+                if state.limiter.try_acquire_tidal_slot().is_err() {
                     return Ok(());
                 }
                 tried_any = true;
                 state
                     .db
                     .set_album_status(album.lidarr_album_id, "searching", None)?;
-                state.limiter.record_tidal_search();
 
                 let search_id =
                     state
@@ -287,6 +291,7 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                         .record_search_start(album.lidarr_album_id, "tidal", &query, None)?;
                 match state.tidal.search_albums(&query).await {
                     Ok(items) => {
+                        state.limiter.record_tidal_success();
                         let mut scored = score_tidal_results(
                             album,
                             search_id,
@@ -336,6 +341,14 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                     }
                     Err(e) => {
                         let msg = e.to_string();
+                        let is_429 = msg.contains("429") || msg.to_lowercase().contains("too many requests");
+                        if state.limiter.record_tidal_failure(is_429) {
+                            state.db.log_event(
+                                "error",
+                                Some(album.lidarr_album_id),
+                                "tidal circuit breaker tripped after search error / 429",
+                            );
+                        }
                         let _ = state
                             .db
                             .record_search_finish(search_id, 0, 0, "error", Some(&msg));

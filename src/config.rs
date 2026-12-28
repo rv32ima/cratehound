@@ -228,9 +228,27 @@ pub struct TidalConfig {
     /// ISO country code for Tidal search API (e.g. "US").
     #[serde(default = "default_tidal_country")]
     pub country_code: String,
-    /// Minimum seconds between Tidal API searches.
+    /// Minimum seconds between Tidal API searches/downloads.
     #[serde(default = "default_tidal_search_interval_secs")]
     pub min_search_interval_secs: u64,
+    /// Additional random jitter (0..=jitter_secs) added to each Tidal interval.
+    #[serde(default = "default_jitter_secs")]
+    pub jitter_secs: u64,
+    /// Hard cap on Tidal downloads per rolling 60-minute window.
+    #[serde(default = "default_tidal_max_dls_per_hour")]
+    pub max_downloads_per_hour: u32,
+    /// Hard cap on Tidal downloads per rolling 24-hour window.
+    #[serde(default = "default_tidal_max_dls_per_day")]
+    pub max_downloads_per_day: u32,
+    /// Maximum concurrent `tiddl` download processes.
+    #[serde(default = "default_tidal_max_concurrent")]
+    pub max_concurrent_downloads: usize,
+    /// Consecutive Tidal errors before tripping the Tidal circuit breaker.
+    #[serde(default = "default_circuit_breaker_failures")]
+    pub circuit_breaker_failures: u32,
+    /// Seconds to pause Tidal after the circuit breaker trips (or on HTTP 429).
+    #[serde(default = "default_tidal_cooldown_secs")]
+    pub circuit_breaker_cooldown_secs: u64,
     /// Minimum title+artist similarity score (0.0..1.0) to accept a Tidal album match.
     #[serde(default = "default_tidal_min_match_score")]
     pub min_match_score: f64,
@@ -246,6 +264,12 @@ impl Default for TidalConfig {
             quality: default_tidal_quality(),
             country_code: default_tidal_country(),
             min_search_interval_secs: default_tidal_search_interval_secs(),
+            jitter_secs: default_jitter_secs(),
+            max_downloads_per_hour: default_tidal_max_dls_per_hour(),
+            max_downloads_per_day: default_tidal_max_dls_per_day(),
+            max_concurrent_downloads: default_tidal_max_concurrent(),
+            circuit_breaker_failures: default_circuit_breaker_failures(),
+            circuit_breaker_cooldown_secs: default_tidal_cooldown_secs(),
             min_match_score: default_tidal_min_match_score(),
         }
     }
@@ -267,7 +291,19 @@ fn default_tidal_country() -> String {
     "US".to_string()
 }
 fn default_tidal_search_interval_secs() -> u64 {
-    5
+    30
+}
+fn default_tidal_max_dls_per_hour() -> u32 {
+    20
+}
+fn default_tidal_max_dls_per_day() -> u32 {
+    150
+}
+fn default_tidal_max_concurrent() -> usize {
+    1
+}
+fn default_tidal_cooldown_secs() -> u64 {
+    1800
 }
 fn default_tidal_min_match_score() -> f64 {
     0.80

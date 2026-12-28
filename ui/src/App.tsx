@@ -106,7 +106,7 @@ export function App() {
           <button class={rl?.paused ? "primary" : ""} onClick={togglePause}>
             {rl?.paused ? "resume searching" : "pause searching"}
           </button>
-          {rl?.circuit_open && (
+          {(rl?.circuit_open || rl?.tidal?.circuit_open) && (
             <button class="danger" onClick={resetCircuit}>
               reset circuit breaker
             </button>
@@ -140,18 +140,26 @@ export function App() {
               class={`dot ${
                 !status?.tidal.enabled
                   ? "muted"
-                  : status.tidal.auth_present
-                    ? "ok"
-                    : "warn"
+                  : !status.tidal.auth_present || rl?.tidal?.circuit_open
+                    ? "err"
+                    : rl?.tidal?.ready
+                      ? "ok"
+                      : "warn"
               }`}
             />
             {!status?.tidal.enabled
               ? "disabled"
-              : status.tidal.auth_present
-                ? `ready (${status.tidal.quality})`
-                : "missing auth.json"}
+              : !status.tidal.auth_present
+                ? "missing auth.json"
+                : rl?.tidal
+                  ? `${rl.tidal.downloads_last_hour}/${rl.tidal.max_downloads_per_hour} hr · ${rl.tidal.downloads_last_day}/${rl.tidal.max_downloads_per_day} day`
+                  : `ready (${status.tidal.quality})`}
           </div>
-          <div class="card-sub">{status?.tidal.error ?? status?.tidal.tiddl_bin ?? "—"}</div>
+          <div class="card-sub">
+            {status?.tidal.error ??
+              rl?.tidal?.block_reason ??
+              `ready (${status?.tidal.quality ?? "high"})`}
+          </div>
         </div>
 
         <div class="card">
