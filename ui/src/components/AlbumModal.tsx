@@ -113,6 +113,16 @@ export function AlbumModal({
           >
             {album.status === "ignored" ? "unignore" : "ignore"}
           </button>
+          <a
+            href={`https://bandcamp.com/search?q=${encodeURIComponent(
+              `${album.artist_name} ${album.album_title}`
+            )}&item_type=a`}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ textDecoration: "none" }}
+          >
+            <button type="button">buy on bandcamp</button>
+          </a>
         </div>
 
         {tidalEnabled && (

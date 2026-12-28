@@ -1,3 +1,4 @@
+use crate::bandcamp::BandcampItem;
 use crate::config::MatchingConfig;
 use crate::db::{AlbumRecord, CandidateFile, NewCandidate, ScoreBreakdown};
 use crate::slskd::{SearchResponse, SlskdFile};
@@ -387,6 +388,86 @@ pub fn score_tidal_results(
             track_match_ratio: combined_sim,
             matched_tracks: item.number_of_tracks as i64,
             total_files: item.number_of_tracks as i64,
+            total_bytes: 0,
+            upload_speed: 0,
+            queue_length: 0,
+            has_free_slot: true,
+            selected: false,
+            rejected_reason,
+        });
+    }
+
+    out.sort_by(|a, b| {
+        let a_ok = a.rejected_reason.is_none();
+        let b_ok = b.rejected_reason.is_none();
+        b_ok.cmp(&a_ok)
+            .then_with(|| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    out
+}
+
+/// Score purchased Bandcamp collection items against a wanted Lidarr album.
+pub fn score_bandcamp_items(
+    album: &AlbumRecord,
+    search_id: i64,
+    items: &[BandcampItem],
+    min_match_score: f64,
+    format: &str,
+) -> Vec<NewCandidate> {
+    let norm_artist = normalize_text(&album.artist_name);
+    let norm_title = normalize_text(&album.album_title);
+
+    let mut out = Vec::new();
+    for item in items {
+        let item_artist = normalize_text(&item.band_name);
+        let item_title = normalize_text(&item.album_title);
+
+        let artist_sim = normalized_levenshtein(&norm_artist, &item_artist);
+        let title_sim = normalized_levenshtein(&norm_title, &item_title);
+        let combined_sim = artist_sim * 0.45 + title_sim * 0.55;
+
+        // Only keep plausibly related items so we don't store the whole collection per album.
+        if combined_sim < 0.50 {
+            continue;
+        }
+
+        let format_score = 40.0;
+        let track_match_score = combined_sim * 35.0;
+        let track_count_score = 15.0;
+        let total = format_score + track_match_score + track_count_score + 10.0;
+
+        let rejected_reason = if combined_sim < min_match_score {
+            Some(format!(
+                "artist/title match {:.0}% < min {:.0}%",
+                combined_sim * 100.0,
+                min_match_score * 100.0
+            ))
+        } else {
+            None
+        };
+
+        out.push(NewCandidate {
+            lidarr_album_id: album.lidarr_album_id,
+            search_id,
+            source: "bandcamp".to_string(),
+            username: "bandcamp".to_string(),
+            directory: format!("{} - {}", item.band_name, item.album_title),
+            external_id: Some(item.redownload_url.clone()),
+            files: Vec::new(),
+            score: (total * 100.0).round() / 100.0,
+            score_breakdown: ScoreBreakdown {
+                format_score,
+                track_match_score,
+                track_count_score,
+                speed_score: 5.0,
+                slot_score: 5.0,
+                queue_penalty: 0.0,
+                total,
+            },
+            format_summary: format!("BANDCAMP ({})", format.to_uppercase()),
+            track_match_ratio: combined_sim,
+            matched_tracks: item.num_tracks.unwrap_or(0) as i64,
+            total_files: item.num_tracks.unwrap_or(0) as i64,
             total_bytes: 0,
             upload_speed: 0,
             queue_length: 0,

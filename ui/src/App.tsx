@@ -152,6 +152,16 @@ export function App() {
         </div>
         <div class="actions">
           <button onClick={triggerSync}>sync lidarr</button>
+          {status?.bandcamp?.enabled && (
+            <button
+              onClick={async () => {
+                await api.triggerBandcampSync();
+                showToast("bandcamp collection sync triggered");
+              }}
+            >
+              sync bandcamp
+            </button>
+          )}
           <button class={rl?.paused ? "primary" : ""} onClick={togglePause}>
             {rl?.paused ? "resume searching" : "pause searching"}
           </button>
@@ -195,6 +205,30 @@ export function App() {
           </div>
           <div class="card-sub">{status?.slskd.detail ?? "—"}</div>
         </div>
+
+        {status?.bandcamp?.enabled && (
+          <div class="card">
+            <div class="card-label">Bandcamp Collection</div>
+            <div class="card-val">
+              <span
+                class={`dot ${
+                  !status.bandcamp.cookie_present || status.bandcamp.error
+                    ? "err"
+                    : "ok"
+                }`}
+              />
+              {status.bandcamp.cookie_present
+                ? `${status.bandcamp.collection_count} albums indexed`
+                : "missing cookie"}
+            </div>
+            <div class="card-sub">
+              {status.bandcamp.error ??
+                (status.bandcamp.last_sync
+                  ? `synced ${new Date(status.bandcamp.last_sync).toLocaleTimeString()}`
+                  : "syncing...")}
+            </div>
+          </div>
+        )}
 
         <div class="card">
           <div class="card-label">Tidal (tiddl)</div>

@@ -1,7 +1,10 @@
+use crate::bandcamp::BandcampClient;
 use crate::config::{Config, SourceKind, TranscodeAction};
 use crate::db::{AlbumRecord, CandidateRecord, Database, DownloadRecord};
 use crate::lidarr::LidarrClient;
-use crate::matcher::{build_search_query, score_slskd_responses, score_tidal_results};
+use crate::matcher::{
+    build_search_query, score_bandcamp_items, score_slskd_responses, score_tidal_results,
+};
 use crate::notify::{AlertSeverity, DiscordNotifier};
 use crate::rate_limit::SearchRateLimiter;
 use crate::slskd::SlskdClient;
@@ -24,9 +27,11 @@ pub struct AppState {
     pub lidarr: LidarrClient,
     pub slskd: Option<SlskdClient>,
     pub tidal: TidalClient,
+    pub bandcamp: BandcampClient,
     pub limiter: SearchRateLimiter,
     pub notifier: DiscordNotifier,
     pub sync_notify: Arc<Notify>,
+    pub bandcamp_sync_notify: Arc<Notify>,
 }
 
 impl AppState {
@@ -97,6 +102,18 @@ impl AppState {
     pub async fn grab_candidate(&self, candidate: &CandidateRecord) -> Result<i64> {
         self.db.mark_candidate_selected(candidate.id)?;
         match candidate.source.as_str() {
+            "bandcamp" => {
+                let redownload_url = candidate
+                    .external_id
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("bandcamp candidate missing redownload_url"))?;
+                self.start_bandcamp_download(
+                    candidate.lidarr_album_id,
+                    Some(candidate.id),
+                    redownload_url,
+                )
+                .await
+            }
             "tidal" => {
                 let ext_id = candidate
                     .external_id
@@ -253,6 +270,85 @@ impl AppState {
         Ok(dl_id)
     }
 
+    pub async fn start_bandcamp_download(
+        &self,
+        album_id: i64,
+        candidate_id: Option<i64>,
+        redownload_url: &str,
+    ) -> Result<i64> {
+        if !self.bandcamp.is_enabled() {
+            bail!("bandcamp integration is not enabled in config");
+        }
+        let dl_id = self.db.create_download(
+            album_id,
+            candidate_id,
+            "bandcamp",
+            "bandcamp",
+            redownload_url,
+            Some(redownload_url),
+            &[],
+            0,
+        )?;
+        self.db.set_album_status(album_id, "downloading", None)?;
+        self.db.log_event(
+            "info",
+            Some(album_id),
+            "starting bandcamp collection FLAC download",
+        );
+
+        let state = self.clone();
+        let url = redownload_url.to_string();
+        tokio::spawn(async move {
+            let folder_name = format!("album-{album_id}-dl-{dl_id}");
+            let staging_local = state.cfg.bandcamp.download_dir.join(&folder_name);
+            let staging_for_lidarr = state.cfg.lidarr_bandcamp_download_dir().join(&folder_name);
+
+            match state.bandcamp.download_album(&url, &staging_local).await {
+                Ok(_) => {
+                    if let Ok(Some(alb)) = state.db.get_album(album_id) {
+                        let artist = alb.artist_name.clone();
+                        let title = alb.album_title.clone();
+                        let dir_for_tag = staging_local.clone();
+                        if let Ok(Ok(n)) = tokio::task::spawn_blocking(move || {
+                            tagger::fixup_album_tags(&dir_for_tag, &artist, &title)
+                        })
+                        .await
+                        {
+                            tracing::info!(album_id, updated_files = n, "normalized bandcamp audio tags");
+                        }
+                    }
+
+                    let import_path = staging_for_lidarr.display().to_string();
+                    state.db.log_event(
+                        "info",
+                        Some(album_id),
+                        &format!("bandcamp download extracted, triggering lidarr import on {import_path}"),
+                    );
+                    match state.lidarr.trigger_downloaded_albums_scan(&import_path).await {
+                        Ok(cmd) => {
+                            let _ = state.db.set_download_importing(dl_id, &import_path, cmd.id);
+                            let _ = state.db.set_album_status(album_id, "importing", None);
+                        }
+                        Err(e) => {
+                            let msg = format!("lidarr scan trigger failed: {e}");
+                            let _ = state.db.finish_download(dl_id, "failed", Some(&msg));
+                            let _ = state.db.set_album_status(album_id, "failed", Some(&msg));
+                            state.db.log_event("error", Some(album_id), &msg);
+                        }
+                    }
+                }
+                Err(e) => {
+                    let msg = format!("bandcamp download failed: {e}");
+                    let _ = state.db.finish_download(dl_id, "failed", Some(&msg));
+                    let _ = state.db.set_album_status(album_id, "failed", Some(&msg));
+                    state.db.log_event("error", Some(album_id), &msg);
+                }
+            }
+        });
+
+        Ok(dl_id)
+    }
+
     pub async fn reimport_download(&self, download_id: i64) -> Result<i64> {
         let dl = self
             .db
@@ -338,6 +434,39 @@ pub async fn lidarr_sync_loop(state: AppState) {
     }
 }
 
+pub async fn bandcamp_sync_loop(state: AppState) {
+    if !state.bandcamp.is_enabled() {
+        return;
+    }
+    loop {
+        match state.bandcamp.sync_collection().await {
+            Ok(count) => {
+                state.db.log_event(
+                    "info",
+                    None,
+                    &format!("bandcamp collection synced ({count} albums)"),
+                );
+            }
+            Err(e) => {
+                let msg = format!("bandcamp collection sync failed: {e}");
+                error!(error = %e, "bandcamp sync error");
+                state.db.log_event("warn", None, &msg);
+                state.notifier.notify(
+                    "bandcamp_sync_error",
+                    AlertSeverity::Warn,
+                    "Bandcamp collection sync failed",
+                    &msg,
+                );
+            }
+        }
+        let interval = Duration::from_secs(state.cfg.bandcamp.sync_interval_secs.max(60));
+        tokio::select! {
+            _ = sleep(interval) => {}
+            _ = state.bandcamp_sync_notify.notified() => {}
+        }
+    }
+}
+
 pub async fn search_worker_loop(state: AppState) {
     loop {
         sleep(Duration::from_secs(3)).await;
@@ -371,6 +500,55 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
 
     for source in &state.cfg.sources {
         match source {
+            SourceKind::Bandcamp => {
+                if !state.bandcamp.is_enabled() {
+                    continue;
+                }
+                let cached = state.bandcamp.cached_items();
+                if cached.is_empty() {
+                    continue;
+                }
+                let search_id =
+                    state
+                        .db
+                        .record_search_start(album.lidarr_album_id, "bandcamp", &query, None)?;
+                let mut scored = score_bandcamp_items(
+                    album,
+                    search_id,
+                    &cached,
+                    state.cfg.bandcamp.min_match_score,
+                    &state.cfg.bandcamp.format,
+                );
+                let best_idx = scored.iter().position(|c| c.rejected_reason.is_none());
+                if let Some(i) = best_idx {
+                    scored[i].selected = true;
+                }
+                let ids = state.db.replace_candidates_for_source(
+                    album.lidarr_album_id,
+                    "bandcamp",
+                    &scored,
+                )?;
+                let outcome = if best_idx.is_some() {
+                    "picked"
+                } else {
+                    "no_match"
+                };
+                let _ = state.db.record_search_finish(
+                    search_id,
+                    cached.len() as i64,
+                    scored.len() as i64,
+                    outcome,
+                    None,
+                );
+                if let Some(i) = best_idx {
+                    let cand_id = ids[i];
+                    if let Ok(Some(cand)) = state.db.get_candidate(cand_id) {
+                        state.db.mark_album_searched(album.lidarr_album_id)?;
+                        state.grab_candidate(&cand).await?;
+                        return Ok(());
+                    }
+                }
+            }
             SourceKind::Tidal => {
                 if !state.tidal.is_enabled() {
                     continue;

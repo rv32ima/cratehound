@@ -1,5 +1,5 @@
-# Source priority order: try Tidal (tiddl) first, then fall back to slskd (Soulseek).
-sources = ["tidal", "slskd"]
+# Source priority order: try Bandcamp collection first, then Tidal (tiddl), then slskd (Soulseek).
+sources = ["bandcamp", "tidal", "slskd"]
 
 [server]
 listen = "127.0.0.1:8265"
@@ -39,6 +39,14 @@ max_downloads_per_day = 150
 max_concurrent_downloads = 1
 circuit_breaker_failures = 3
 circuit_breaker_cooldown_secs = 1800
+min_match_score = 0.80
+
+[bandcamp]
+enabled = false
+# identity_cookie_file = "/run/secrets/bandcamp-identity-cookie"
+download_dir = "/media/downloads/bandcamp"
+format = "flac"
+sync_interval_secs = 900
 min_match_score = 0.80
 
 [rate_limit]

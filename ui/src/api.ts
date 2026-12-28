@@ -28,6 +28,7 @@ export const api = {
     }),
   resetCircuit: () => req<{ ok: boolean }>("/api/circuit/reset", { method: "POST" }),
   triggerSync: () => req<{ ok: boolean }>("/api/sync", { method: "POST" }),
+  triggerBandcampSync: () => req<{ ok: boolean }>("/api/bandcamp/sync", { method: "POST" }),
   albums: (status: string, q: string) => {
     const params = new URLSearchParams();
     if (status && status !== "all") params.set("status", status);

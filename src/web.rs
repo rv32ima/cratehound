@@ -20,6 +20,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/pause", post(api_pause))
         .route("/api/circuit/reset", post(api_circuit_reset))
         .route("/api/sync", post(api_sync))
+        .route("/api/bandcamp/sync", post(api_bandcamp_sync))
         .route("/api/albums", get(api_list_albums))
         .route("/api/albums/{id}", get(api_get_album))
         .route("/api/albums/{id}/search", post(api_queue_album_search))
@@ -129,6 +130,7 @@ async fn api_status(State(state): State<AppState>) -> impl IntoResponse {
     };
 
     let tidal_health = state.tidal.health();
+    let bandcamp_health = state.bandcamp.health();
     let rate_limit = state.limiter.status();
     let counts = state.db.status_counts().ok();
     let active_downloads = state.db.active_download_count().unwrap_or(0);
@@ -137,6 +139,7 @@ async fn api_status(State(state): State<AppState>) -> impl IntoResponse {
         "lidarr": lidarr_health,
         "slskd": slskd_health,
         "tidal": tidal_health,
+        "bandcamp": bandcamp_health,
         "rate_limit": rate_limit,
         "counts": counts,
         "active_downloads": active_downloads,
@@ -178,6 +181,11 @@ async fn api_circuit_reset(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn api_sync(State(state): State<AppState>) -> impl IntoResponse {
     state.sync_notify.notify_one();
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_bandcamp_sync(State(state): State<AppState>) -> impl IntoResponse {
+    state.bandcamp_sync_notify.notify_one();
     Json(serde_json::json!({ "ok": true }))
 }
 

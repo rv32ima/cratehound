@@ -1,3 +1,4 @@
+mod bandcamp;
 mod config;
 mod db;
 mod lidarr;
@@ -63,6 +64,7 @@ async fn main() -> Result<()> {
         None
     };
     let tidal = TidalClient::new(cfg.tidal.clone())?;
+    let bandcamp = bandcamp::BandcampClient::new(cfg.bandcamp.clone())?;
     let limiter = SearchRateLimiter::new(cfg.rate_limit.clone(), cfg.tidal.clone(), db.clone());
     let notifier = notify::DiscordNotifier::new(&cfg.notifications, cfg.discord_webhook_url()?);
 
@@ -72,14 +74,17 @@ async fn main() -> Result<()> {
         lidarr,
         slskd,
         tidal,
+        bandcamp,
         limiter,
         notifier,
         sync_notify: Arc::new(Notify::new()),
+        bandcamp_sync_notify: Arc::new(Notify::new()),
     };
 
     db.log_event("info", None, "cratehound started");
 
     tokio::spawn(workers::lidarr_sync_loop(state.clone()));
+    tokio::spawn(workers::bandcamp_sync_loop(state.clone()));
     tokio::spawn(workers::search_worker_loop(state.clone()));
     tokio::spawn(workers::download_monitor_loop(state.clone()));
     tokio::spawn(workers::import_monitor_loop(state.clone()));

@@ -244,6 +244,7 @@ tr.clickable:hover td {
 .badge.ignored { color: var(--muted); }
 .badge.failed { color: var(--err); border-color: rgba(243, 139, 168, 0.4); }
 .badge.tidal { color: var(--info); border-color: rgba(137, 180, 250, 0.4); }
+.badge.bandcamp { color: var(--ok); border-color: rgba(166, 227, 161, 0.45); }
 .badge.slskd { color: var(--accent); border-color: rgba(242, 143, 173, 0.4); }
 
 .mono {

@@ -15,6 +15,8 @@ pub struct Config {
     #[serde(default)]
     pub tidal: TidalConfig,
     #[serde(default)]
+    pub bandcamp: BandcampConfig,
+    #[serde(default)]
     pub rate_limit: RateLimitConfig,
     #[serde(default)]
     pub matching: MatchingConfig,
@@ -119,6 +121,7 @@ fn default_sample_tracks() -> usize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceKind {
+    Bandcamp,
     Tidal,
     Slskd,
 }
@@ -172,6 +175,8 @@ pub struct LidarrConfig {
     pub slskd_download_dir: PathBuf,
     /// Path where Lidarr sees tiddl completed downloads (defaults to tidal.download_dir).
     pub tidal_download_dir: Option<PathBuf>,
+    /// Path where Lidarr sees bandcamp extracted downloads (defaults to bandcamp.download_dir).
+    pub bandcamp_download_dir: Option<PathBuf>,
     #[serde(default = "default_sync_interval_secs")]
     pub sync_interval_secs: u64,
     #[serde(default)]
@@ -338,6 +343,47 @@ fn default_tidal_min_match_score() -> f64 {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BandcampConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub identity_cookie: Option<String>,
+    pub identity_cookie_file: Option<PathBuf>,
+    #[serde(default = "default_bandcamp_download_dir")]
+    pub download_dir: PathBuf,
+    /// Preferred download format: flac, wav, alac, mp3-320.
+    #[serde(default = "default_bandcamp_format")]
+    pub format: String,
+    #[serde(default = "default_bandcamp_sync_interval_secs")]
+    pub sync_interval_secs: u64,
+    #[serde(default = "default_tidal_min_match_score")]
+    pub min_match_score: f64,
+}
+
+impl Default for BandcampConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            identity_cookie: None,
+            identity_cookie_file: None,
+            download_dir: default_bandcamp_download_dir(),
+            format: default_bandcamp_format(),
+            sync_interval_secs: default_bandcamp_sync_interval_secs(),
+            min_match_score: default_tidal_min_match_score(),
+        }
+    }
+}
+
+fn default_bandcamp_download_dir() -> PathBuf {
+    PathBuf::from("/media/downloads/bandcamp")
+}
+fn default_bandcamp_format() -> String {
+    "flac".to_string()
+}
+fn default_bandcamp_sync_interval_secs() -> u64 {
+    900
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RateLimitConfig {
     /// Minimum seconds between consecutive Soulseek searches.
     #[serde(default = "default_min_search_interval_secs")]
@@ -488,6 +534,13 @@ impl Config {
             .tidal_download_dir
             .clone()
             .unwrap_or_else(|| self.tidal.download_dir.clone())
+    }
+
+    pub fn lidarr_bandcamp_download_dir(&self) -> PathBuf {
+        self.lidarr
+            .bandcamp_download_dir
+            .clone()
+            .unwrap_or_else(|| self.bandcamp.download_dir.clone())
     }
 }
 

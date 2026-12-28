@@ -11,6 +11,14 @@ export interface TidalHealth {
   error: string | null;
 }
 
+export interface BandcampHealth {
+  enabled: boolean;
+  cookie_present: boolean;
+  collection_count: number;
+  last_sync: string | null;
+  error: string | null;
+}
+
 export interface TidalRateLimitStatus {
   circuit_open: boolean;
   circuit_open_until: string | null;
@@ -55,6 +63,7 @@ export interface SystemStatusResponse {
   lidarr: ServiceHealth;
   slskd: ServiceHealth;
   tidal: TidalHealth;
+  bandcamp: BandcampHealth;
   rate_limit: RateLimitStatus;
   counts: StatusCounts | null;
   active_downloads: number;
