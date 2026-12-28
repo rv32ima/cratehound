@@ -175,13 +175,18 @@ impl AppState {
                 .join(format!("album-{album_id}-dl-{dl_id}"));
 
             match state.tidal.download_album(&target, &staging_local).await {
-                Ok(_) => {
+                Ok(rel_audio_dir) => {
+                    let import_dir = if rel_audio_dir.as_os_str().is_empty() {
+                        staging_for_lidarr
+                    } else {
+                        staging_for_lidarr.join(&rel_audio_dir)
+                    };
+                    let import_path = import_dir.display().to_string();
                     state.db.log_event(
                         "info",
                         Some(album_id),
-                        &format!("tiddl finished {target}, triggering lidarr import"),
+                        &format!("tiddl finished {target}, triggering lidarr import on {import_path}"),
                     );
-                    let import_path = staging_for_lidarr.display().to_string();
                     match state.lidarr.trigger_downloaded_albums_scan(&import_path).await {
                         Ok(cmd) => {
                             let _ = state
@@ -708,20 +713,39 @@ pub async fn import_monitor_loop(state: AppState) {
                                 &format!("imported '{} - {}' via {}", dl.artist_name, dl.album_title, dl.source),
                             );
                         } else {
-                            let msg = "lidarr scan completed but album tracks were not imported";
-                            let _ = state.db.finish_download(dl.id, "failed", Some(msg));
+                            let mut parts = Vec::new();
+                            if let Some(m) = cmd.message.as_deref()
+                                && !m.trim().is_empty()
+                            {
+                                parts.push(format!("lidarr: {m}"));
+                            }
+                            if let Some(path) = dl.import_path.as_deref() {
+                                if let Ok(reasons) = state.lidarr.get_manual_import_rejections(path).await
+                                    && !reasons.is_empty()
+                                {
+                                    parts.push(format!("rejections: {}", reasons.join("; ")));
+                                } else {
+                                    parts.push(format!("path: {path}"));
+                                }
+                            }
+                            let msg = if parts.is_empty() {
+                                "lidarr scan completed but album tracks were not imported".to_string()
+                            } else {
+                                format!("import did not match tracks ({})", parts.join(" | "))
+                            };
+                            let _ = state.db.finish_download(dl.id, "failed", Some(&msg));
                             if dl.source == "slskd" {
                                 let _ = state.db.add_denylist(
                                     "directory",
                                     &dl.username,
                                     Some(&dl.directory),
-                                    msg,
+                                    &msg,
                                 );
                             }
                             let _ = state
                                 .db
-                                .set_album_status(dl.lidarr_album_id, "failed", Some(msg));
-                            state.db.log_event("warn", Some(dl.lidarr_album_id), msg);
+                                .set_album_status(dl.lidarr_album_id, "failed", Some(&msg));
+                            state.db.log_event("warn", Some(dl.lidarr_album_id), &msg);
                         }
                     } else if st == "failed" || st == "aborted" {
                         let msg = cmd.message.unwrap_or_else(|| format!("lidarr import {st}"));

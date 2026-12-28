@@ -217,8 +217,10 @@ impl TidalClient {
         Ok(body.items)
     }
 
-    /// Runs `tiddl download url <album_url_or_id>` into a dedicated per-download staging folder.
-    /// Returns the path of the downloaded staging directory for Lidarr import.
+    /// Runs `tiddl download` into a dedicated per-download staging folder.
+    /// Returns the relative subdirectory inside `staging_dir` that directly contains
+    /// the downloaded audio files (so Lidarr's DownloadedAlbumsScan gets a clean
+    /// `<Artist> - <Album>` directory with audio files at top level).
     pub async fn download_album(&self, tidal_album_id_or_url: &str, staging_dir: &Path) -> Result<PathBuf> {
         fs::create_dir_all(staging_dir).with_context(|| {
             format!(
@@ -238,6 +240,8 @@ impl TidalClient {
                 &self.cfg.quality,
                 "--path",
                 &staging_str,
+                "--output",
+                "{album.artist} - {album.title}/{item.volume:02d}-{item.number:02d} - {item.title}",
                 "url",
                 &target,
             ])
@@ -261,8 +265,53 @@ impl TidalClient {
             );
         }
 
-        Ok(staging_dir.to_path_buf())
+        let audio_dir = find_audio_dir(staging_dir)?.ok_or_else(|| {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            anyhow::anyhow!(
+                "tiddl exited 0 but downloaded no audio files into {} (stdout: {}, stderr: {})",
+                staging_dir.display(),
+                stdout.trim(),
+                stderr.trim()
+            )
+        })?;
+
+        let rel = audio_dir
+            .strip_prefix(staging_dir)
+            .unwrap_or(Path::new(""))
+            .to_path_buf();
+        Ok(rel)
     }
+}
+
+fn find_audio_dir(root: &Path) -> Result<Option<PathBuf>> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let mut subdirs = Vec::new();
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                subdirs.push(path);
+            } else if is_audio_file(&path) {
+                return Ok(Some(dir));
+            }
+        }
+        stack.extend(subdirs);
+    }
+    Ok(None)
+}
+
+fn is_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            matches!(
+                e.to_lowercase().as_str(),
+                "flac" | "m4a" | "mp3" | "wav" | "ogg" | "opus" | "aac" | "alac"
+            )
+        })
+        .unwrap_or(false)
 }
 
 pub fn normalize_tidal_target(input: &str) -> String {

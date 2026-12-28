@@ -478,7 +478,7 @@ impl Database {
                    track_count, status, search_attempts, last_searched_at, next_eligible_at,
                    manual_priority, last_error, tracks_json, updated_at, created_at
             FROM albums
-            WHERE (status IN ('wanted', 'backoff', 'failed') AND (next_eligible_at IS NULL OR next_eligible_at <= ?1))
+            WHERE (status IN ('wanted', 'backoff') AND (next_eligible_at IS NULL OR next_eligible_at <= ?1))
                OR (manual_priority = 1 AND status NOT IN ('searching', 'downloading', 'importing', 'imported', 'ignored'))
             ORDER BY manual_priority DESC,
                      CASE WHEN search_attempts = 0 THEN 0 ELSE 1 END,

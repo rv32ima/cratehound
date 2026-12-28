@@ -65,6 +65,18 @@ pub struct LidarrCommand {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualImportItem {
+    pub rejections: Option<Vec<ManualImportRejection>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualImportRejection {
+    pub reason: Option<String>,
+}
+
 impl LidarrClient {
     pub fn new(base_url: String, api_key: String) -> Result<Self> {
         let http = Client::builder()
@@ -197,5 +209,31 @@ impl LidarrClient {
             bail!("lidarr command/{command_id} returned {}", resp.status());
         }
         Ok(resp.json().await?)
+    }
+
+    pub async fn get_manual_import_rejections(&self, folder: &str) -> Result<Vec<String>> {
+        let url = format!("{}/api/v1/manualimport", self.base_url);
+        let resp = self
+            .http
+            .get(&url)
+            .header("X-Api-Key", &self.api_key)
+            .query(&[("folder", folder), ("filterExistingFiles", "false")])
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Ok(Vec::new());
+        }
+        let items: Vec<ManualImportItem> = resp.json().await.unwrap_or_default();
+        let mut reasons = Vec::new();
+        for item in items {
+            for r in item.rejections.unwrap_or_default() {
+                if let Some(reason) = r.reason
+                    && !reasons.contains(&reason)
+                {
+                    reasons.push(reason);
+                }
+            }
+        }
+        Ok(reasons)
     }
 }
