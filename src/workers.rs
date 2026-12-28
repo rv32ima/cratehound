@@ -1092,14 +1092,31 @@ pub async fn import_monitor_loop(state: AppState) {
                 Ok(cmd) => {
                     let st = cmd.status.to_lowercase();
                     if st == "completed" {
-                        // Verify whether Lidarr actually imported tracks for this album.
-                        let imported_ok = match state.lidarr.get_album(dl.lidarr_album_id).await {
-                            Ok(alb) => alb
-                                .statistics
-                                .and_then(|s| s.percent_of_tracks)
-                                .map(|p| p >= 50.0)
-                                .unwrap_or(true),
-                            Err(_) => true,
+                        // Treat as imported if Lidarr's command message explicitly reports
+                        // importing >= 1 file (e.g. "Manually imported 1 files") OR if
+                        // Lidarr's album statistics show >= 50% tracks present.
+                        let msg_says_imported = cmd
+                            .message
+                            .as_deref()
+                            .map(|m| {
+                                let lower = m.to_lowercase();
+                                !lower.contains("failed")
+                                    && !lower.contains("imported 0")
+                                    && (lower.contains("manually imported ")
+                                        || lower.contains("imported "))
+                            })
+                            .unwrap_or(false);
+                        let imported_ok = if msg_says_imported {
+                            true
+                        } else {
+                            match state.lidarr.get_album(dl.lidarr_album_id).await {
+                                Ok(alb) => alb
+                                    .statistics
+                                    .and_then(|s| s.percent_of_tracks)
+                                    .map(|p| p >= 50.0)
+                                    .unwrap_or(true),
+                                Err(_) => true,
+                            }
                         };
                         if imported_ok {
                             let _ = state.db.finish_download(dl.id, "imported", None);
