@@ -27,6 +27,7 @@ struct TiddlAuthFile {
     token: Option<String>,
     access_token: Option<String>,
     country_code: Option<String>,
+    expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -82,7 +83,7 @@ impl TidalClient {
         self.cfg.tiddl_path.join("auth.json")
     }
 
-    fn load_auth(&self) -> Result<(String, String)> {
+    fn load_auth(&self) -> Result<(String, String, Option<i64>)> {
         let path = self.auth_file_path();
         let raw = fs::read_to_string(&path)
             .with_context(|| format!("missing tiddl auth file at {}", path.display()))?;
@@ -97,7 +98,32 @@ impl TidalClient {
             .country_code
             .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| self.cfg.country_code.clone());
-        Ok((token, cc))
+        Ok((token, cc, parsed.expires_at))
+    }
+
+    pub async fn refresh_auth(&self) -> Result<()> {
+        let output = Command::new(&self.cfg.tiddl_bin)
+            .env("TIDDL_PATH", &self.cfg.tiddl_path)
+            .args(["auth", "refresh", "--force"])
+            .output()
+            .await
+            .with_context(|| {
+                format!(
+                    "failed to spawn tiddl binary '{}' for auth refresh",
+                    self.cfg.tiddl_bin.display()
+                )
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            bail!(
+                "tiddl auth refresh failed ({}): {} {}",
+                output.status,
+                stderr.trim(),
+                stdout.trim()
+            );
+        }
+        Ok(())
     }
 
     pub fn health(&self) -> TidalHealth {
@@ -129,7 +155,21 @@ impl TidalClient {
     }
 
     pub async fn search_albums(&self, query: &str) -> Result<Vec<TidalAlbumItem>> {
-        let (token, country_code) = self.load_auth()?;
+        let (mut token, mut country_code, expires_at) = self.load_auth()?;
+
+        // Proactively refresh if token expires within 5 minutes.
+        if let Some(exp) = expires_at
+            && chrono::Utc::now().timestamp() + 300 >= exp
+        {
+            tracing::info!("tidal access token expiring soon, running tiddl auth refresh");
+            if let Err(e) = self.refresh_auth().await {
+                tracing::warn!(error = %e, "proactive tiddl auth refresh failed");
+            } else if let Ok((t, cc, _)) = self.load_auth() {
+                token = t;
+                country_code = cc;
+            }
+        }
+
         let resp = self
             .http
             .get("https://api.tidal.com/v1/search/albums")
@@ -142,6 +182,32 @@ impl TidalClient {
             .send()
             .await
             .context("tidal album search request failed")?;
+
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            tracing::info!("tidal search returned 401, refreshing token via tiddl and retrying");
+            self.refresh_auth().await?;
+            let (new_token, new_cc, _) = self.load_auth()?;
+            let retry = self
+                .http
+                .get("https://api.tidal.com/v1/search/albums")
+                .header("Authorization", format!("Bearer {new_token}"))
+                .query(&[
+                    ("query", query),
+                    ("countryCode", new_cc.as_str()),
+                    ("limit", "10"),
+                ])
+                .send()
+                .await
+                .context("tidal album search retry failed")?;
+            if !retry.status().is_success() {
+                let status = retry.status();
+                let text = retry.text().await.unwrap_or_default();
+                bail!("tidal search returned {status} after token refresh: {text}");
+            }
+            let body: TidalSearchResponse = retry.json().await?;
+            return Ok(body.items);
+        }
+
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
