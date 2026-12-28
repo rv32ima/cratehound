@@ -209,13 +209,18 @@ async fn api_bandcamp_collection(
 #[derive(Deserialize)]
 struct BandcampPullBody {
     item_key: String,
+    mode: Option<String>,
 }
 
 async fn api_bandcamp_pull(
     State(state): State<AppState>,
     Json(body): Json<BandcampPullBody>,
 ) -> impl IntoResponse {
-    match state.pull_bandcamp_direct(body.item_key.trim()).await {
+    let res = match body.mode.as_deref() {
+        Some("lidarr") => state.pull_bandcamp_via_lidarr(body.item_key.trim()).await,
+        _ => state.pull_bandcamp_direct(body.item_key.trim()).await,
+    };
+    match res {
         Ok(dest) => Json(serde_json::json!({ "ok": true, "destination": dest })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }

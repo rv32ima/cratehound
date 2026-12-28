@@ -561,19 +561,33 @@ export function App() {
                       )}
                     </td>
                     <td>
-                      <button
-                        class={it.in_library ? "" : "primary"}
-                        onClick={async () => {
-                          try {
-                            const res = await api.pullBandcampDirect(it.item_key);
-                            showToast(`pulling to ${res.destination}`);
-                          } catch (e) {
-                            showToast(`pull failed: ${e}`);
-                          }
-                        }}
-                      >
-                        {it.in_library ? "re-pull" : "pull to library"}
-                      </button>
+                      <div class="actions">
+                        <button
+                          class={it.in_library ? "" : "primary"}
+                          onClick={async () => {
+                            try {
+                              await api.pullBandcamp(it.item_key, "lidarr");
+                              showToast(`pulling ${it.album_title} via lidarr`);
+                            } catch (e) {
+                              showToast(`pull failed: ${e}`);
+                            }
+                          }}
+                        >
+                          pull via lidarr
+                        </button>
+                        <button
+                          onClick={async () => {
+                            try {
+                              const res = await api.pullBandcamp(it.item_key, "direct");
+                              showToast(`pulling directly to ${res.destination}`);
+                            } catch (e) {
+                              showToast(`pull failed: ${e}`);
+                            }
+                          }}
+                        >
+                          {it.in_library ? "re-pull direct" : "pull direct"}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))

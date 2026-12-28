@@ -38,10 +38,10 @@ export const api = {
       `/api/bandcamp/collection?${params.toString()}`
     );
   },
-  pullBandcampDirect: (item_key: string) =>
+  pullBandcamp: (item_key: string, mode: "direct" | "lidarr" = "direct") =>
     req<{ ok: boolean; destination: string }>("/api/bandcamp/pull", {
       method: "POST",
-      body: JSON.stringify({ item_key }),
+      body: JSON.stringify({ item_key, mode }),
     }),
   albums: (status: string, q: string) => {
     const params = new URLSearchParams();

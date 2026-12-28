@@ -540,6 +540,130 @@ impl AppState {
 
         Ok(dest_str)
     }
+
+    /// Downloads a purchased Bandcamp album into Bandcamp's download staging dir,
+    /// runs lofty tag fixup, and triggers Lidarr's DownloadedAlbumsScan so Lidarr
+    /// organizes and tracks the release.
+    pub async fn pull_bandcamp_via_lidarr(&self, item_key: &str) -> Result<String> {
+        if !self.bandcamp.is_enabled() {
+            bail!("bandcamp integration is not enabled in config");
+        }
+        let item = self
+            .bandcamp
+            .cached_items()
+            .into_iter()
+            .find(|it| it.item_key == item_key)
+            .ok_or_else(|| {
+                anyhow::anyhow!("bandcamp item '{item_key}' not found in collection cache")
+            })?;
+
+        let folder_name = format!(
+            "{} - {}",
+            crate::bandcamp::sanitize_path_segment(&item.band_name),
+            crate::bandcamp::sanitize_path_segment(&item.album_title)
+        );
+        let staging_local = self.cfg.bandcamp.download_dir.join(&folder_name);
+        let staging_for_lidarr = self.cfg.lidarr_bandcamp_download_dir().join(&folder_name);
+        let import_str = staging_for_lidarr.display().to_string();
+
+        self.db.log_event(
+            "info",
+            None,
+            &format!(
+                "bandcamp lidarr pull: downloading '{} - {}' -> {}",
+                item.band_name, item.album_title, import_str
+            ),
+        );
+
+        let state = self.clone();
+        tokio::spawn(async move {
+            match state
+                .bandcamp
+                .download_album(&item.redownload_url, &staging_local)
+                .await
+            {
+                Ok(_) => {
+                    let artist = item.band_name.clone();
+                    let title = item.album_title.clone();
+                    let dir_for_tag = staging_local.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        tagger::fixup_album_tags(&dir_for_tag, &artist, &title)
+                    })
+                    .await;
+
+                    match state
+                        .lidarr
+                        .ensure_artist_and_monitor_album(&item.band_name, &item.album_title)
+                        .await
+                    {
+                        Ok(Some((aid, alb_id))) => {
+                            state.db.log_event(
+                                "info",
+                                alb_id,
+                                &format!(
+                                    "bandcamp lidarr pull: ensured artist #{aid} & monitored album {:?} for '{} - {}'",
+                                    alb_id, item.band_name, item.album_title
+                                ),
+                            );
+                        }
+                        Ok(None) => {
+                            state.db.log_event(
+                                "warn",
+                                None,
+                                &format!(
+                                    "bandcamp lidarr pull: '{}' not found on MusicBrainz; attempting scan anyway",
+                                    item.band_name
+                                ),
+                            );
+                        }
+                        Err(e) => {
+                            state.db.log_event(
+                                "warn",
+                                None,
+                                &format!("bandcamp lidarr ensure_artist error: {e}"),
+                            );
+                        }
+                    }
+
+                    let path_str = staging_for_lidarr.display().to_string();
+                    match state.lidarr.trigger_downloaded_albums_scan(&path_str).await {
+                        Ok(cmd) => {
+                            state.db.log_event(
+                                "info",
+                                None,
+                                &format!(
+                                    "bandcamp lidarr pull: triggered Lidarr scan #{} for '{} - {}' at {}",
+                                    cmd.id, item.band_name, item.album_title, path_str
+                                ),
+                            );
+                        }
+                        Err(e) => {
+                            state.db.log_event(
+                                "error",
+                                None,
+                                &format!(
+                                    "bandcamp lidarr scan trigger failed for '{} - {}': {e}",
+                                    item.band_name, item.album_title
+                                ),
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    state.db.log_event(
+                        "error",
+                        None,
+                        &format!(
+                            "bandcamp lidarr pull failed for '{} - {}': {e}",
+                            item.band_name, item.album_title
+                        ),
+                    );
+                }
+            }
+        });
+
+        Ok(import_str)
+    }
 }
 
 pub async fn lidarr_sync_loop(state: AppState) {

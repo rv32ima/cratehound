@@ -326,4 +326,201 @@ impl LidarrClient {
         }
         Ok(resp.json().await?)
     }
+
+    /// Ensures the artist exists in Lidarr (adding via MusicBrainz lookup with
+    /// `monitor: "none"` if absent) and monitors the specific matching album.
+    pub async fn ensure_artist_and_monitor_album(
+        &self,
+        artist_name: &str,
+        album_title: &str,
+    ) -> Result<Option<(i64, Option<i64>)>> {
+        let norm_target_artist = crate::matcher::normalize_text(artist_name);
+        let norm_target_album = crate::matcher::normalize_text(album_title);
+
+        // 1. Check existing artists in Lidarr.
+        let existing_resp = self
+            .http
+            .get(format!("{}/api/v1/artist", self.base_url))
+            .header("X-Api-Key", &self.api_key)
+            .send()
+            .await?;
+        let existing: Vec<serde_json::Value> = if existing_resp.status().is_success() {
+            existing_resp.json().await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let mut artist_id = existing.iter().find_map(|a| {
+            let name = a.get("artistName")?.as_str()?;
+            if crate::matcher::normalize_text(name) == norm_target_artist {
+                a.get("id")?.as_i64()
+            } else {
+                None
+            }
+        });
+
+        // 2. If artist is not in Lidarr, look up via MusicBrainz and add with monitor="none".
+        if artist_id.is_none() {
+            let lookup_resp = self
+                .http
+                .get(format!("{}/api/v1/artist/lookup", self.base_url))
+                .header("X-Api-Key", &self.api_key)
+                .query(&[("term", artist_name)])
+                .send()
+                .await?;
+            if !lookup_resp.status().is_success() {
+                return Ok(None);
+            }
+            let candidates: Vec<serde_json::Value> = lookup_resp.json().await.unwrap_or_default();
+            let best = candidates.into_iter().max_by(|a, b| {
+                let sa = a
+                    .get("artistName")
+                    .and_then(|v| v.as_str())
+                    .map(|n| strsim::normalized_levenshtein(&norm_target_artist, &crate::matcher::normalize_text(n)))
+                    .unwrap_or(0.0);
+                let sb = b
+                    .get("artistName")
+                    .and_then(|v| v.as_str())
+                    .map(|n| strsim::normalized_levenshtein(&norm_target_artist, &crate::matcher::normalize_text(n)))
+                    .unwrap_or(0.0);
+                sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
+            });
+
+            let Some(mut artist_obj) = best else {
+                return Ok(None);
+            };
+            let best_sim = artist_obj
+                .get("artistName")
+                .and_then(|v| v.as_str())
+                .map(|n| strsim::normalized_levenshtein(&norm_target_artist, &crate::matcher::normalize_text(n)))
+                .unwrap_or(0.0);
+            if best_sim < 0.75 {
+                return Ok(None);
+            }
+
+            let root_folder = self.first_root_folder().await?;
+            let quality_profile_id = self.first_profile_id("qualityprofile").await?;
+            let metadata_profile_id = self.first_profile_id("metadataprofile").await?;
+
+            if let Some(obj) = artist_obj.as_object_mut() {
+                obj.insert("monitored".into(), serde_json::json!(true));
+                obj.insert("rootFolderPath".into(), serde_json::json!(root_folder));
+                obj.insert("qualityProfileId".into(), serde_json::json!(quality_profile_id));
+                obj.insert("metadataProfileId".into(), serde_json::json!(metadata_profile_id));
+                obj.insert(
+                    "addOptions".into(),
+                    serde_json::json!({
+                        "monitor": "none",
+                        "searchForMissingAlbums": false,
+                    }),
+                );
+            }
+
+            let add_resp = self
+                .http
+                .post(format!("{}/api/v1/artist", self.base_url))
+                .header("X-Api-Key", &self.api_key)
+                .json(&artist_obj)
+                .send()
+                .await?;
+            if add_resp.status().is_success() {
+                let created: serde_json::Value = add_resp.json().await?;
+                artist_id = created.get("id").and_then(|v| v.as_i64());
+                // Give Lidarr a moment to populate the artist's albums from MusicBrainz.
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        }
+
+        let Some(aid) = artist_id else {
+            return Ok(None);
+        };
+
+        // 3. Find and monitor the matching album under this artist.
+        let albums_resp = self
+            .http
+            .get(format!("{}/api/v1/album", self.base_url))
+            .header("X-Api-Key", &self.api_key)
+            .query(&[("artistId", aid.to_string())])
+            .send()
+            .await?;
+        let mut matched_album_id = None;
+        if albums_resp.status().is_success() {
+            let albums: Vec<serde_json::Value> = albums_resp.json().await.unwrap_or_default();
+            let best_album = albums.into_iter().max_by(|a, b| {
+                let sa = a
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(|t| strsim::normalized_levenshtein(&norm_target_album, &crate::matcher::normalize_text(t)))
+                    .unwrap_or(0.0);
+                let sb = b
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(|t| strsim::normalized_levenshtein(&norm_target_album, &crate::matcher::normalize_text(t)))
+                    .unwrap_or(0.0);
+                sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
+            });
+
+            if let Some(mut alb_obj) = best_album {
+                let sim = alb_obj
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(|t| strsim::normalized_levenshtein(&norm_target_album, &crate::matcher::normalize_text(t)))
+                    .unwrap_or(0.0);
+                if sim >= 0.70
+                    && let Some(alb_id) = alb_obj.get("id").and_then(|v| v.as_i64())
+                {
+                    matched_album_id = Some(alb_id);
+                    let already_monitored = alb_obj
+                        .get("monitored")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if !already_monitored {
+                        if let Some(obj) = alb_obj.as_object_mut() {
+                            obj.insert("monitored".into(), serde_json::json!(true));
+                        }
+                        let _ = self
+                            .http
+                            .put(format!("{}/api/v1/album/{alb_id}", self.base_url))
+                            .header("X-Api-Key", &self.api_key)
+                            .json(&alb_obj)
+                            .send()
+                            .await;
+                    }
+                }
+            }
+        }
+
+        Ok(Some((aid, matched_album_id)))
+    }
+
+    async fn first_root_folder(&self) -> Result<String> {
+        let resp = self
+            .http
+            .get(format!("{}/api/v1/rootfolder", self.base_url))
+            .header("X-Api-Key", &self.api_key)
+            .send()
+            .await?;
+        let folders: Vec<serde_json::Value> = resp.json().await?;
+        folders
+            .first()
+            .and_then(|f| f.get("path"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| anyhow::anyhow!("no root folders configured in lidarr"))
+    }
+
+    async fn first_profile_id(&self, endpoint: &str) -> Result<i64> {
+        let resp = self
+            .http
+            .get(format!("{}/api/v1/{endpoint}", self.base_url))
+            .header("X-Api-Key", &self.api_key)
+            .send()
+            .await?;
+        let profiles: Vec<serde_json::Value> = resp.json().await?;
+        profiles
+            .first()
+            .and_then(|p| p.get("id"))
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| anyhow::anyhow!("no {endpoint} configured in lidarr"))
+    }
 }
