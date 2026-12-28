@@ -332,7 +332,18 @@ pub fn score_tidal_results(
         let track_match_score = combined_sim * 35.0;
         let total = format_score + track_match_score + track_count_score + 10.0;
 
-        let rejected_reason = if combined_sim < min_match_score {
+        let is_non_stereo_only = !item.audio_modes.is_empty()
+            && !item
+                .audio_modes
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case("STEREO"));
+
+        let rejected_reason = if is_non_stereo_only {
+            Some(format!(
+                "non-stereo only edition ({})",
+                item.audio_modes.join(", ")
+            ))
+        } else if combined_sim < min_match_score {
             Some(format!(
                 "artist/title match {:.0}% < min {:.0}%",
                 combined_sim * 100.0,

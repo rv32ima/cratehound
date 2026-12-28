@@ -44,6 +44,8 @@ pub struct TidalAlbumItem {
     #[serde(default)]
     pub number_of_tracks: u32,
     pub audio_quality: Option<String>,
+    #[serde(default)]
+    pub audio_modes: Vec<String>,
     pub release_date: Option<String>,
     pub artist: Option<TidalArtist>,
     #[serde(default)]

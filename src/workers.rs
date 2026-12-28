@@ -764,20 +764,68 @@ pub async fn import_monitor_loop(state: AppState) {
                                 &format!("imported '{} - {}' via {}", dl.artist_name, dl.album_title, dl.source),
                             );
                         } else {
+                            let artist_id = state
+                                .db
+                                .get_album(dl.lidarr_album_id)
+                                .ok()
+                                .flatten()
+                                .map(|a| a.lidarr_artist_id);
                             let mut parts = Vec::new();
                             if let Some(m) = cmd.message.as_deref()
                                 && !m.trim().is_empty()
                             {
                                 parts.push(format!("lidarr: {m}"));
                             }
+                            let mut fallback_started = false;
                             if let Some(path) = dl.import_path.as_deref() {
-                                if let Ok(reasons) = state.lidarr.get_manual_import_rejections(path).await
-                                    && !reasons.is_empty()
-                                {
-                                    parts.push(format!("rejections: {}", reasons.join("; ")));
-                                } else {
-                                    parts.push(format!("path: {path}"));
+                                match state.lidarr.get_manual_import(path, artist_id).await {
+                                    Ok(mi) => {
+                                        // If DownloadedAlbumsScan couldn't auto-match, try explicit ManualImport
+                                        // with the known artistId + albumId once (only if rejections are empty).
+                                        if let Some(aid) = artist_id
+                                            && mi.file_count > 0
+                                            && mi.rejections.is_empty()
+                                            && !dl.error_message.as_deref().unwrap_or("").contains("manual_import_retry")
+                                            && let Ok(mi_cmd) = state
+                                                .lidarr
+                                                .trigger_manual_import(aid, dl.lidarr_album_id, &mi.items)
+                                                .await
+                                        {
+                                            let _ = state
+                                                .db
+                                                .set_download_manual_importing(dl.id, path, mi_cmd.id);
+                                            state.db.log_event(
+                                                "info",
+                                                Some(dl.lidarr_album_id),
+                                                &format!(
+                                                    "DownloadedAlbumsScan did not import; retrying via ManualImport ({} files)",
+                                                    mi.file_count
+                                                ),
+                                            );
+                                            fallback_started = true;
+                                        }
+                                        if !fallback_started {
+                                            if !mi.rejections.is_empty() {
+                                                parts.push(format!(
+                                                    "rejections ({} files): {}",
+                                                    mi.file_count,
+                                                    mi.rejections.join("; ")
+                                                ));
+                                            } else {
+                                                parts.push(format!(
+                                                    "manualimport saw {} files at {path} with no rejections",
+                                                    mi.file_count
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        parts.push(format!("manualimport err: {e} (path: {path})"));
+                                    }
                                 }
+                            }
+                            if fallback_started {
+                                continue;
                             }
                             let msg = if parts.is_empty() {
                                 "lidarr scan completed but album tracks were not imported".to_string()

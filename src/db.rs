@@ -910,6 +910,21 @@ impl Database {
         Ok(())
     }
 
+    pub fn set_download_manual_importing(
+        &self,
+        download_id: i64,
+        import_path: &str,
+        lidarr_command_id: i64,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE downloads SET status = 'importing', import_path = ?1, lidarr_command_id = ?2, error_message = 'manual_import_retry', last_progress_at = ?3 WHERE id = ?4",
+            params![import_path, lidarr_command_id, now, download_id],
+        )?;
+        Ok(())
+    }
+
     pub fn finish_download(
         &self,
         download_id: i64,
