@@ -195,15 +195,22 @@ async fn api_bandcamp_sync(State(state): State<AppState>) -> impl IntoResponse {
 struct BandcampQuery {
     q: Option<String>,
     limit: Option<usize>,
+    offset: Option<usize>,
 }
 
 async fn api_bandcamp_collection(
     State(state): State<AppState>,
     Query(q): Query<BandcampQuery>,
 ) -> impl IntoResponse {
-    let limit = q.limit.unwrap_or(200).clamp(1, 500);
-    let items = state.bandcamp.list_collection(q.q.as_deref(), limit);
-    Json(serde_json::json!({ "items": items }))
+    let limit = q.limit.unwrap_or(50).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0);
+    let (items, total) = state.bandcamp.list_collection(q.q.as_deref(), limit, offset);
+    Json(serde_json::json!({
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }))
 }
 
 #[derive(Deserialize)]

@@ -21,7 +21,10 @@ export function App() {
   const [denylist, setDenylist] = useState<DenylistEntry[]>([]);
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [bandcampItems, setBandcampItems] = useState<BandcampCollectionEntry[]>([]);
+  const [bandcampTotal, setBandcampTotal] = useState(0);
   const [bandcampQuery, setBandcampQuery] = useState("");
+  const [bandcampPage, setBandcampPage] = useState(0);
+  const bandcampPageSize = 50;
 
   const [statusFilter, setStatusFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -48,7 +51,7 @@ export function App() {
         api.downloads(false),
         api.denylist(),
         api.events(),
-        api.bandcampCollection(bandcampQuery),
+        api.bandcampCollection(bandcampQuery, bandcampPageSize, bandcampPage * bandcampPageSize),
       ]);
       setStatus(st);
       setAlbums(alb.albums);
@@ -56,10 +59,11 @@ export function App() {
       setDenylist(deny.denylist);
       setEvents(ev.events);
       setBandcampItems(bc.items);
+      setBandcampTotal(bc.total);
     } catch (e) {
       console.error("refresh error", e);
     }
-  }, [statusFilter, searchQuery, bandcampQuery]);
+  }, [statusFilter, searchQuery, bandcampQuery, bandcampPage]);
 
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
@@ -508,11 +512,28 @@ export function App() {
             <input
               placeholder="search your bandcamp collection..."
               value={bandcampQuery}
-              onInput={(e) => setBandcampQuery((e.target as HTMLInputElement).value)}
+              onInput={(e) => {
+                setBandcampQuery((e.target as HTMLInputElement).value);
+                setBandcampPage(0);
+              }}
             />
-            <span class="muted mono">
-              direct pull saves lossless FLAC straight to /media/music (bypasses Lidarr)
-            </span>
+            <div class="actions" style={{ marginLeft: "auto", alignItems: "center" }}>
+              <span class="muted mono">
+                page {bandcampPage + 1} / {Math.max(1, Math.ceil(bandcampTotal / bandcampPageSize))} ({bandcampTotal} albums)
+              </span>
+              <button
+                disabled={bandcampPage === 0}
+                onClick={() => setBandcampPage((p) => Math.max(0, p - 1))}
+              >
+                prev
+              </button>
+              <button
+                disabled={(bandcampPage + 1) * bandcampPageSize >= bandcampTotal}
+                onClick={() => setBandcampPage((p) => p + 1)}
+              >
+                next
+              </button>
+            </div>
           </div>
 
           <table>

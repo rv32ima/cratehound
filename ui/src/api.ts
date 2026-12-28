@@ -30,11 +30,12 @@ export const api = {
   resetCircuit: () => req<{ ok: boolean }>("/api/circuit/reset", { method: "POST" }),
   triggerSync: () => req<{ ok: boolean }>("/api/sync", { method: "POST" }),
   triggerBandcampSync: () => req<{ ok: boolean }>("/api/bandcamp/sync", { method: "POST" }),
-  bandcampCollection: (q: string) => {
+  bandcampCollection: (q: string, limit = 50, offset = 0) => {
     const params = new URLSearchParams();
     if (q.trim()) params.set("q", q.trim());
-    params.set("limit", "200");
-    return req<{ items: BandcampCollectionEntry[] }>(
+    params.set("limit", String(limit));
+    params.set("offset", String(offset));
+    return req<{ items: BandcampCollectionEntry[]; total: number; limit: number; offset: number }>(
       `/api/bandcamp/collection?${params.toString()}`
     );
   },

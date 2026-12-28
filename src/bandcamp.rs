@@ -159,10 +159,11 @@ impl BandcampClient {
         &self,
         query: Option<&str>,
         limit: usize,
-    ) -> Vec<BandcampCollectionEntry> {
+        offset: usize,
+    ) -> (Vec<BandcampCollectionEntry>, usize) {
         let q = query.map(|s| s.trim().to_lowercase()).unwrap_or_default();
         let cache = self.cache.lock().unwrap();
-        cache
+        let filtered: Vec<&BandcampItem> = cache
             .items
             .iter()
             .filter(|it| {
@@ -170,6 +171,11 @@ impl BandcampClient {
                     || it.band_name.to_lowercase().contains(&q)
                     || it.album_title.to_lowercase().contains(&q)
             })
+            .collect();
+        let total = filtered.len();
+        let items = filtered
+            .into_iter()
+            .skip(offset)
             .take(limit)
             .map(|it| {
                 let dest = self.library_dest_for(it);
@@ -184,7 +190,8 @@ impl BandcampClient {
                     library_path: dest.display().to_string(),
                 }
             })
-            .collect()
+            .collect();
+        (items, total)
     }
 
     /// Refreshes the in-memory cache of purchased Bandcamp albums using the `identity` cookie.
