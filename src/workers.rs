@@ -4,6 +4,7 @@ use crate::lidarr::LidarrClient;
 use crate::matcher::{build_search_query, score_slskd_responses, score_tidal_results};
 use crate::rate_limit::SearchRateLimiter;
 use crate::slskd::SlskdClient;
+use crate::tagger;
 use crate::tidal::TidalClient;
 use crate::transcode;
 use anyhow::{Result, bail};
@@ -177,6 +178,24 @@ impl AppState {
 
             match state.tidal.download_album(&target, &staging_local).await {
                 Ok(rel_audio_dir) => {
+                    let local_audio_dir = if rel_audio_dir.as_os_str().is_empty() {
+                        staging_local.clone()
+                    } else {
+                        staging_local.join(&rel_audio_dir)
+                    };
+                    if let Ok(Some(alb)) = state.db.get_album(album_id) {
+                        let artist = alb.artist_name.clone();
+                        let title = alb.album_title.clone();
+                        let dir_for_tag = local_audio_dir.clone();
+                        if let Ok(Ok(n)) = tokio::task::spawn_blocking(move || {
+                            tagger::fixup_album_tags(&dir_for_tag, &artist, &title)
+                        })
+                        .await
+                        {
+                            tracing::info!(album_id, updated_files = n, "normalized tidal audio tags");
+                        }
+                    }
+
                     let import_dir = if rel_audio_dir.as_os_str().is_empty() {
                         staging_for_lidarr
                     } else {
@@ -678,6 +697,23 @@ pub async fn download_monitor_loop(state: AppState) {
                                 );
                             }
                         }
+                    }
+                }
+
+                if let Ok(Some(alb)) = state.db.get_album(dl.lidarr_album_id) {
+                    let artist = alb.artist_name.clone();
+                    let title = alb.album_title.clone();
+                    let dir_for_tag = local_dir.clone();
+                    if let Ok(Ok(n)) = tokio::task::spawn_blocking(move || {
+                        tagger::fixup_album_tags(&dir_for_tag, &artist, &title)
+                    })
+                    .await
+                    {
+                        tracing::info!(
+                            album_id = dl.lidarr_album_id,
+                            updated_files = n,
+                            "normalized slskd audio tags"
+                        );
                     }
                 }
 

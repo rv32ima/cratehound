@@ -4,6 +4,7 @@ mod lidarr;
 mod matcher;
 mod rate_limit;
 mod slskd;
+mod tagger;
 mod tidal;
 mod transcode;
 mod web;
