@@ -382,6 +382,55 @@ impl AppState {
             );
         }
 
+        if dl.source == "slskd" && self.cfg.transcode_check.enabled {
+            let tc_cfg = self.cfg.transcode_check.clone();
+            let dir_for_check = local_dir.clone();
+            let report = tokio::task::spawn_blocking(move || {
+                transcode::analyze_album_dir(&dir_for_check, &tc_cfg)
+            })
+            .await;
+
+            if let Ok(Ok(rep)) = report
+                && rep.suspected_transcode
+            {
+                match self.cfg.transcode_check.action {
+                    TranscodeAction::Reject => {
+                        let _ = self.db.finish_download(dl.id, "failed", Some(&rep.summary));
+                        let _ = self.db.add_denylist(
+                            "directory",
+                            &dl.username,
+                            Some(&dl.directory),
+                            &rep.summary,
+                        );
+                        let _ = self.db.set_album_status(
+                            dl.lidarr_album_id,
+                            "wanted",
+                            Some(&rep.summary),
+                        );
+                        self.db.log_event(
+                            "warn",
+                            Some(dl.lidarr_album_id),
+                            &format!(
+                                "reimport rejected {} ({}): {} — denylisted & requeued",
+                                dl.username, dl.directory, rep.summary
+                            ),
+                        );
+                        bail!("{}", rep.summary);
+                    }
+                    TranscodeAction::Warn => {
+                        self.db.log_event(
+                            "warn",
+                            Some(dl.lidarr_album_id),
+                            &format!(
+                                "reimport warning for {} ({}): {}",
+                                dl.username, dl.directory, rep.summary
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
         if let Ok(Some(alb)) = self.db.get_album(dl.lidarr_album_id) {
             let artist = alb.artist_name.clone();
             let title = alb.album_title.clone();
@@ -489,7 +538,19 @@ pub async fn search_worker_loop(state: AppState) {
         };
 
         if let Err(e) = process_album_search(&state, &album).await {
-            error!(album_id = album.lidarr_album_id, error = %e, "search worker error");
+            let msg = e.to_string();
+            error!(album_id = album.lidarr_album_id, error = %msg, "search worker error");
+            state.db.log_event(
+                "warn",
+                Some(album.lidarr_album_id),
+                &format!("search/grab error: {msg}"),
+            );
+            // Never leave an album stuck in 'searching' if enqueue/search errored.
+            let _ = state.db.apply_album_backoff(
+                album.lidarr_album_id,
+                &state.cfg.rate_limit.backoff_hours,
+                &msg,
+            );
         }
     }
 }
@@ -1114,8 +1175,8 @@ pub async fn import_monitor_loop(state: AppState) {
                                     .statistics
                                     .and_then(|s| s.percent_of_tracks)
                                     .map(|p| p >= 50.0)
-                                    .unwrap_or(true),
-                                Err(_) => true,
+                                    .unwrap_or(false),
+                                Err(_) => false,
                             }
                         };
                         if imported_ok {
