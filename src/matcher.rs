@@ -178,6 +178,30 @@ pub fn score_slskd_responses(
                 .unwrap_or_else(|| "unknown".to_string());
             let format_score = format_preference_score(&dominant_ext, &cfg.preferred_extensions);
 
+            // Pre-download fake-FLAC sanity check: if slskd reports track durations,
+            // reject FLAC folders whose average implied bitrate is absurdly low (< 350 kbps).
+            if rejected_reason.is_none() && dominant_ext == "flac" {
+                let mut timed_bytes: u64 = 0;
+                let mut timed_secs: u64 = 0;
+                for f in &files {
+                    if let Some(len) = f.length
+                        && len >= 60
+                    {
+                        timed_bytes += f.size;
+                        timed_secs += len as u64;
+                    }
+                }
+                if timed_secs >= 60 {
+                    let avg_bps = (timed_bytes * 8) / timed_secs;
+                    if avg_bps < 350_000 {
+                        rejected_reason = Some(format!(
+                            "suspiciously low FLAC bitrate ({} kbps)",
+                            avg_bps / 1000
+                        ));
+                    }
+                }
+            }
+
             // Track matching (0..=35).
             let (matched_tracks, track_match_ratio) = if !wanted_tracks.is_empty() {
                 match_tracks(&wanted_tracks, &files)

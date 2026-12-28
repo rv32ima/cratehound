@@ -53,3 +53,12 @@ min_peer_upload_speed = 500000
 max_peer_queue = 50
 max_concurrent_downloads = 4
 ignored_users = []
+
+[transcode_check]
+enabled = true
+action = "reject" # reject | warn
+min_cutoff_hz = 19500.0
+min_cliff_db = 28.0
+max_noise_floor_db = -72.0
+min_reference_db = -55.0
+sample_tracks = 3

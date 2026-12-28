@@ -18,9 +18,74 @@ pub struct Config {
     pub rate_limit: RateLimitConfig,
     #[serde(default)]
     pub matching: MatchingConfig,
+    #[serde(default)]
+    pub transcode_check: TranscodeCheckConfig,
     /// Ordered list of enabled sources to try for each album, e.g. ["tidal", "slskd"].
     #[serde(default = "default_sources")]
     pub sources: Vec<SourceKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscodeAction {
+    Reject,
+    Warn,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TranscodeCheckConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_transcode_action")]
+    pub action: TranscodeAction,
+    /// Flag FLACs with a sharp brickwall spectral cutoff below this frequency (Hz).
+    #[serde(default = "default_min_cutoff_hz")]
+    pub min_cutoff_hz: f64,
+    /// Minimum dB drop across the cutoff shelf to consider it a lossy brickwall.
+    #[serde(default = "default_min_cliff_db")]
+    pub min_cliff_db: f64,
+    /// Post-cutoff band must be at or below this dBFS level.
+    #[serde(default = "default_max_noise_floor_db")]
+    pub max_noise_floor_db: f64,
+    /// Reference 12-15 kHz band must be at least this loud (dBFS) to judge a track.
+    #[serde(default = "default_min_reference_db")]
+    pub min_reference_db: f64,
+    /// Number of FLAC tracks per album to sample.
+    #[serde(default = "default_sample_tracks")]
+    pub sample_tracks: usize,
+}
+
+impl Default for TranscodeCheckConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            action: default_transcode_action(),
+            min_cutoff_hz: default_min_cutoff_hz(),
+            min_cliff_db: default_min_cliff_db(),
+            max_noise_floor_db: default_max_noise_floor_db(),
+            min_reference_db: default_min_reference_db(),
+            sample_tracks: default_sample_tracks(),
+        }
+    }
+}
+
+fn default_transcode_action() -> TranscodeAction {
+    TranscodeAction::Reject
+}
+fn default_min_cutoff_hz() -> f64 {
+    19_500.0
+}
+fn default_min_cliff_db() -> f64 {
+    28.0
+}
+fn default_max_noise_floor_db() -> f64 {
+    -72.0
+}
+fn default_min_reference_db() -> f64 {
+    -55.0
+}
+fn default_sample_tracks() -> usize {
+    3
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

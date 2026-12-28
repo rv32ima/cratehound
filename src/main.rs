@@ -5,6 +5,7 @@ mod matcher;
 mod rate_limit;
 mod slskd;
 mod tidal;
+mod transcode;
 mod web;
 mod workers;
 

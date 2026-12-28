@@ -1,10 +1,11 @@
-use crate::config::{Config, SourceKind};
+use crate::config::{Config, SourceKind, TranscodeAction};
 use crate::db::{AlbumRecord, CandidateRecord, Database, DownloadRecord};
 use crate::lidarr::LidarrClient;
 use crate::matcher::{build_search_query, score_slskd_responses, score_tidal_results};
 use crate::rate_limit::SearchRateLimiter;
 use crate::slskd::SlskdClient;
 use crate::tidal::TidalClient;
+use crate::transcode;
 use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
@@ -617,6 +618,56 @@ pub async fn download_monitor_loop(state: AppState) {
             );
 
             if all_succeeded {
+                let local_dir = resolve_slskd_import_path(&state.cfg.slskd.download_dir, &dl.directory);
+                if state.cfg.transcode_check.enabled {
+                    let tc_cfg = state.cfg.transcode_check.clone();
+                    let dir_for_check = local_dir.clone();
+                    let report = tokio::task::spawn_blocking(move || {
+                        transcode::analyze_album_dir(&dir_for_check, &tc_cfg)
+                    })
+                    .await;
+
+                    if let Ok(Ok(rep)) = report
+                        && rep.suspected_transcode
+                    {
+                        match state.cfg.transcode_check.action {
+                            TranscodeAction::Reject => {
+                                let _ = state.db.finish_download(dl.id, "failed", Some(&rep.summary));
+                                let _ = state.db.add_denylist(
+                                    "directory",
+                                    &dl.username,
+                                    Some(&dl.directory),
+                                    &rep.summary,
+                                );
+                                let _ = state.db.set_album_status(
+                                    dl.lidarr_album_id,
+                                    "wanted",
+                                    Some(&rep.summary),
+                                );
+                                state.db.log_event(
+                                    "warn",
+                                    Some(dl.lidarr_album_id),
+                                    &format!(
+                                        "rejected {} ({}): {} — denylisted & requeued",
+                                        dl.username, dl.directory, rep.summary
+                                    ),
+                                );
+                                continue;
+                            }
+                            TranscodeAction::Warn => {
+                                state.db.log_event(
+                                    "warn",
+                                    Some(dl.lidarr_album_id),
+                                    &format!(
+                                        "warning for {} ({}): {} (continuing import)",
+                                        dl.username, dl.directory, rep.summary
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+
                 let import_path = resolve_slskd_import_path(&state.cfg.lidarr.slskd_download_dir, &dl.directory);
                 let import_str = import_path.display().to_string();
                 match state.lidarr.trigger_downloaded_albums_scan(&import_str).await {
