@@ -829,11 +829,27 @@ pub async fn import_monitor_loop(state: AppState) {
                             if let Some(path) = dl.import_path.as_deref() {
                                 match state.lidarr.get_manual_import(path, artist_id).await {
                                     Ok(mi) => {
-                                        // If DownloadedAlbumsScan couldn't auto-match, try explicit ManualImport
-                                        // with the known artistId + albumId once (only if rejections are empty).
+                                        // Allow ManualImport fallback when Lidarr matched tracks and only
+                                        // raised soft matching rejections (e.g. extra file in folder -> "Has unmatched tracks").
+                                        let only_soft_rejections = mi.rejections.iter().all(|r| {
+                                            let l = r.to_lowercase();
+                                            l.contains("unmatched tracks")
+                                                || l.contains("missing tracks")
+                                                || l.contains("match is not close enough")
+                                        });
+                                        let matched_files = mi
+                                            .items
+                                            .iter()
+                                            .filter(|it| {
+                                                it.tracks
+                                                    .as_deref()
+                                                    .map(|t| !t.is_empty())
+                                                    .unwrap_or(false)
+                                            })
+                                            .count();
                                         if let Some(aid) = artist_id
-                                            && mi.file_count > 0
-                                            && mi.rejections.is_empty()
+                                            && matched_files > 0
+                                            && only_soft_rejections
                                             && !dl.error_message.as_deref().unwrap_or("").contains("manual_import_retry")
                                             && let Ok(mi_cmd) = state
                                                 .lidarr
@@ -847,7 +863,7 @@ pub async fn import_monitor_loop(state: AppState) {
                                                 "info",
                                                 Some(dl.lidarr_album_id),
                                                 &format!(
-                                                    "DownloadedAlbumsScan did not import; retrying via ManualImport ({} files)",
+                                                    "DownloadedAlbumsScan did not import; retrying via ManualImport ({matched_files}/{} files matched)",
                                                     mi.file_count
                                                 ),
                                             );
