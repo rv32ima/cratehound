@@ -36,6 +36,12 @@ struct TidalSearchResponse {
     items: Vec<TidalAlbumItem>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct TidalMediaMetadata {
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TidalAlbumItem {
@@ -46,6 +52,8 @@ pub struct TidalAlbumItem {
     pub audio_quality: Option<String>,
     #[serde(default)]
     pub audio_modes: Vec<String>,
+    #[serde(default)]
+    pub media_metadata: TidalMediaMetadata,
     pub release_date: Option<String>,
     pub artist: Option<TidalArtist>,
     #[serde(default)]
