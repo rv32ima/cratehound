@@ -1,0 +1,55 @@
+# Source priority order: try Tidal (tiddl) first, then fall back to slskd (Soulseek).
+sources = ["tidal", "slskd"]
+
+[server]
+listen = "127.0.0.1:8265"
+
+[database]
+path = "/var/lib/cratehound/cratehound.db"
+
+[lidarr]
+url = "http://127.0.0.1:8686"
+api_key_file = "/run/secrets/lidarr-api-key"
+slskd_download_dir = "/media/downloads/slskd/complete"
+tidal_download_dir = "/media/downloads/tiddl"
+sync_interval_secs = 300
+include_cutoff_unmet = false
+
+[slskd]
+enabled = true
+url = "http://127.0.0.1:5030"
+api_key_file = "/run/secrets/slskd-api-key"
+download_dir = "/media/downloads/slskd/complete"
+search_timeout_ms = 15000
+delete_searches = true
+stalled_timeout_secs = 1800
+remote_queue_timeout_secs = 600
+
+[tidal]
+enabled = true
+tiddl_bin = "tiddl"
+tiddl_path = "/var/lib/cratehound/tiddl"
+download_dir = "/media/downloads/tiddl"
+quality = "high" # low | normal | high (16-bit FLAC) | max (Hi-Res FLAC)
+country_code = "US"
+min_search_interval_secs = 5
+min_match_score = 0.80
+
+[rate_limit]
+# Strict Soulseek search pacing to avoid bans.
+min_search_interval_secs = 45
+jitter_secs = 15
+max_searches_per_hour = 40
+max_searches_per_day = 400
+circuit_breaker_failures = 3
+circuit_breaker_cooldown_secs = 900
+backoff_hours = [24, 72, 168, 336, 720]
+
+[matching]
+allowed_extensions = ["flac", "wav", "mp3", "m4a"]
+preferred_extensions = ["flac", "wav", "mp3", "m4a"]
+min_track_match_ratio = 0.55
+min_peer_upload_speed = 500000
+max_peer_queue = 50
+max_concurrent_downloads = 4
+ignored_users = []

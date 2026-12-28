@@ -1,0 +1,750 @@
+use crate::config::{Config, SourceKind};
+use crate::db::{AlbumRecord, CandidateRecord, Database, DownloadRecord};
+use crate::lidarr::LidarrClient;
+use crate::matcher::{build_search_query, score_slskd_responses, score_tidal_results};
+use crate::rate_limit::SearchRateLimiter;
+use crate::slskd::SlskdClient;
+use crate::tidal::TidalClient;
+use anyhow::{Result, bail};
+use chrono::{DateTime, Utc};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::Notify;
+use tokio::time::{Duration, sleep};
+use tracing::{error, info, warn};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub cfg: Arc<Config>,
+    pub db: Database,
+    pub lidarr: LidarrClient,
+    pub slskd: Option<SlskdClient>,
+    pub tidal: TidalClient,
+    pub limiter: SearchRateLimiter,
+    pub sync_notify: Arc<Notify>,
+}
+
+impl AppState {
+    pub async fn sync_lidarr_once(&self) -> Result<usize> {
+        let mut wanted = self.lidarr.get_wanted(false).await?;
+        if self.cfg.lidarr.include_cutoff_unmet {
+            let cutoff = self.lidarr.get_wanted(true).await?;
+            wanted.extend(cutoff);
+        }
+
+        let mut active_ids = Vec::with_capacity(wanted.len());
+        let mut seen = std::collections::HashSet::new();
+
+        for album in wanted {
+            if !seen.insert(album.id) {
+                continue;
+            }
+            active_ids.push(album.id);
+            let artist_name = album
+                .artist
+                .as_ref()
+                .map(|a| a.artist_name.clone())
+                .unwrap_or_else(|| "Unknown Artist".to_string());
+
+            // Only fetch tracks if we don't already have them indexed.
+            let existing_has_tracks = self
+                .db
+                .get_album(album.id)
+                .ok()
+                .flatten()
+                .map(|a| !a.tracks.is_empty())
+                .unwrap_or(false);
+
+            let tracks = if existing_has_tracks {
+                Vec::new()
+            } else {
+                match self.lidarr.get_album_tracks(album.id).await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        warn!(album_id = album.id, error = %e, "failed to fetch album tracks from lidarr");
+                        Vec::new()
+                    }
+                }
+            };
+
+            self.db.upsert_wanted_album(
+                album.id,
+                album.artist_id,
+                &artist_name,
+                &album.title,
+                album.release_date.as_deref(),
+                &tracks,
+            )?;
+        }
+
+        let imported = self.db.mark_missing_no_longer_wanted(&active_ids)?;
+        if imported > 0 {
+            self.db.log_event(
+                "info",
+                None,
+                &format!("lidarr sync: {imported} album(s) no longer missing (marked imported)"),
+            );
+        }
+        info!(wanted = active_ids.len(), imported, "lidarr wanted sync complete");
+        Ok(active_ids.len())
+    }
+
+    pub async fn grab_candidate(&self, candidate: &CandidateRecord) -> Result<i64> {
+        self.db.mark_candidate_selected(candidate.id)?;
+        match candidate.source.as_str() {
+            "tidal" => {
+                let ext_id = candidate
+                    .external_id
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("tidal candidate missing external_id"))?;
+                self.start_tidal_download(candidate.lidarr_album_id, Some(candidate.id), ext_id)
+                    .await
+            }
+            "slskd" => {
+                let slskd = self
+                    .slskd
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("slskd is not enabled"))?;
+                slskd
+                    .enqueue_download(&candidate.username, &candidate.files)
+                    .await?;
+                let dl_id = self.db.create_download(
+                    candidate.lidarr_album_id,
+                    Some(candidate.id),
+                    "slskd",
+                    &candidate.username,
+                    &candidate.directory,
+                    None,
+                    &candidate.files,
+                    candidate.total_bytes,
+                )?;
+                self.db
+                    .set_album_status(candidate.lidarr_album_id, "downloading", None)?;
+                self.db.log_event(
+                    "info",
+                    Some(candidate.lidarr_album_id),
+                    &format!(
+                        "enqueued slskd download from {} ({} files, {})",
+                        candidate.username, candidate.total_files, candidate.format_summary
+                    ),
+                );
+                Ok(dl_id)
+            }
+            other => bail!("unknown candidate source: {other}"),
+        }
+    }
+
+    pub async fn start_tidal_download(
+        &self,
+        album_id: i64,
+        candidate_id: Option<i64>,
+        tidal_id_or_url: &str,
+    ) -> Result<i64> {
+        if !self.tidal.is_enabled() {
+            bail!("tidal integration is not enabled in config");
+        }
+        let dl_id = self.db.create_download(
+            album_id,
+            candidate_id,
+            "tidal",
+            "tidal",
+            tidal_id_or_url,
+            Some(tidal_id_or_url),
+            &[],
+            0,
+        )?;
+        self.db.set_album_status(album_id, "downloading", None)?;
+        self.db.log_event(
+            "info",
+            Some(album_id),
+            &format!("starting tiddl download for {tidal_id_or_url}"),
+        );
+
+        let state = self.clone();
+        let target = tidal_id_or_url.to_string();
+        tokio::spawn(async move {
+            let staging_local = state
+                .cfg
+                .tidal
+                .download_dir
+                .join(format!("album-{album_id}-dl-{dl_id}"));
+            let staging_for_lidarr = state
+                .cfg
+                .lidarr_tidal_download_dir()
+                .join(format!("album-{album_id}-dl-{dl_id}"));
+
+            match state.tidal.download_album(&target, &staging_local).await {
+                Ok(_) => {
+                    state.db.log_event(
+                        "info",
+                        Some(album_id),
+                        &format!("tiddl finished {target}, triggering lidarr import"),
+                    );
+                    let import_path = staging_for_lidarr.display().to_string();
+                    match state.lidarr.trigger_downloaded_albums_scan(&import_path).await {
+                        Ok(cmd) => {
+                            let _ = state
+                                .db
+                                .set_download_importing(dl_id, &import_path, cmd.id);
+                            let _ = state.db.set_album_status(album_id, "importing", None);
+                        }
+                        Err(e) => {
+                            let msg = format!("lidarr scan trigger failed: {e}");
+                            let _ = state.db.finish_download(dl_id, "failed", Some(&msg));
+                            let _ = state.db.set_album_status(album_id, "failed", Some(&msg));
+                            state.db.log_event("error", Some(album_id), &msg);
+                        }
+                    }
+                }
+                Err(e) => {
+                    let msg = format!("tiddl download failed: {e}");
+                    let _ = state.db.finish_download(dl_id, "failed", Some(&msg));
+                    let _ = state.db.set_album_status(album_id, "failed", Some(&msg));
+                    state.db.log_event("error", Some(album_id), &msg);
+                }
+            }
+        });
+
+        Ok(dl_id)
+    }
+}
+
+pub async fn lidarr_sync_loop(state: AppState) {
+    loop {
+        if let Err(e) = state.sync_lidarr_once().await {
+            error!(error = %e, "lidarr sync error");
+            state
+                .db
+                .log_event("error", None, &format!("lidarr sync failed: {e}"));
+        }
+        let interval = Duration::from_secs(state.cfg.lidarr.sync_interval_secs.max(30));
+        tokio::select! {
+            _ = sleep(interval) => {}
+            _ = state.sync_notify.notified() => {}
+        }
+    }
+}
+
+pub async fn search_worker_loop(state: AppState) {
+    loop {
+        sleep(Duration::from_secs(3)).await;
+
+        if state.limiter.is_paused() {
+            continue;
+        }
+        let active_dls = state.db.active_download_count().unwrap_or(0);
+        if active_dls >= state.cfg.matching.max_concurrent_downloads {
+            continue;
+        }
+
+        let album = match state.db.next_eligible_album() {
+            Ok(Some(a)) => a,
+            Ok(None) => continue,
+            Err(e) => {
+                error!(error = %e, "failed querying next eligible album");
+                continue;
+            }
+        };
+
+        if let Err(e) = process_album_search(&state, &album).await {
+            error!(album_id = album.lidarr_album_id, error = %e, "search worker error");
+        }
+    }
+}
+
+async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<()> {
+    let query = build_search_query(&album.artist_name, &album.album_title);
+    let mut tried_any = false;
+
+    for source in &state.cfg.sources {
+        match source {
+            SourceKind::Tidal => {
+                if !state.tidal.is_enabled() {
+                    continue;
+                }
+                if !state
+                    .limiter
+                    .can_search_tidal(state.cfg.tidal.min_search_interval_secs)
+                {
+                    return Ok(());
+                }
+                tried_any = true;
+                state
+                    .db
+                    .set_album_status(album.lidarr_album_id, "searching", None)?;
+                state.limiter.record_tidal_search();
+
+                let search_id =
+                    state
+                        .db
+                        .record_search_start(album.lidarr_album_id, "tidal", &query, None)?;
+                match state.tidal.search_albums(&query).await {
+                    Ok(items) => {
+                        let mut scored = score_tidal_results(
+                            album,
+                            search_id,
+                            &items,
+                            state.cfg.tidal.min_match_score,
+                            &state.cfg.tidal.quality,
+                        );
+                        let best_idx = scored.iter().position(|c| c.rejected_reason.is_none());
+                        if let Some(i) = best_idx {
+                            scored[i].selected = true;
+                        }
+                        let ids = state.db.replace_candidates_for_source(
+                            album.lidarr_album_id,
+                            "tidal",
+                            &scored,
+                        )?;
+                        let outcome = if best_idx.is_some() {
+                            "picked"
+                        } else {
+                            "no_match"
+                        };
+                        let _ = state.db.record_search_finish(
+                            search_id,
+                            items.len() as i64,
+                            scored.len() as i64,
+                            outcome,
+                            None,
+                        );
+
+                        if let Some(i) = best_idx {
+                            let cand_id = ids[i];
+                            if let Ok(Some(cand)) = state.db.get_candidate(cand_id) {
+                                state.db.mark_album_searched(album.lidarr_album_id)?;
+                                state.grab_candidate(&cand).await?;
+                                return Ok(());
+                            }
+                        }
+                        state.db.log_event(
+                            "info",
+                            Some(album.lidarr_album_id),
+                            &format!(
+                                "tidal: no match for '{}' ({} results), falling through",
+                                query,
+                                items.len()
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let _ = state
+                            .db
+                            .record_search_finish(search_id, 0, 0, "error", Some(&msg));
+                        state.db.log_event(
+                            "warn",
+                            Some(album.lidarr_album_id),
+                            &format!("tidal search error for '{}': {msg}", query),
+                        );
+                    }
+                }
+            }
+            SourceKind::Slskd => {
+                let Some(slskd) = &state.slskd else {
+                    continue;
+                };
+                // Check Soulseek server connection BEFORE consuming a rate-limit slot.
+                match slskd.is_connected_and_logged_in().await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        warn!("slskd is not connected/logged into soulseek; skipping search");
+                        state.db.set_album_status(
+                            album.lidarr_album_id,
+                            "wanted",
+                            Some("waiting for slskd connection"),
+                        )?;
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "failed to check slskd state");
+                        state.db.set_album_status(
+                            album.lidarr_album_id,
+                            "wanted",
+                            Some("slskd unreachable"),
+                        )?;
+                        return Ok(());
+                    }
+                }
+
+                // Enforce strict Soulseek rate limit.
+                if let Err(_reason) = state.limiter.try_acquire_slskd_slot() {
+                    // Revert status back to wanted so we pick it up once cooldown passes.
+                    if album.status != "wanted" {
+                        let _ = state.db.set_album_status(album.lidarr_album_id, &album.status, None);
+                    } else {
+                        let _ = state.db.set_album_status(album.lidarr_album_id, "wanted", None);
+                    }
+                    return Ok(());
+                }
+
+                tried_any = true;
+                state
+                    .db
+                    .set_album_status(album.lidarr_album_id, "searching", None)?;
+
+                let ext_search_id = match slskd
+                    .start_search(&query, state.cfg.slskd.search_timeout_ms)
+                    .await
+                {
+                    Ok(id) => id,
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let search_id = state.db.record_search_start(
+                            album.lidarr_album_id,
+                            "slskd",
+                            &query,
+                            None,
+                        )?;
+                        let _ = state
+                            .db
+                            .record_search_finish(search_id, 0, 0, "error", Some(&msg));
+                        let tripped = state.limiter.record_slskd_failure();
+                        if tripped {
+                            state.db.log_event(
+                                "error",
+                                Some(album.lidarr_album_id),
+                                "slskd circuit breaker tripped after consecutive search failures",
+                            );
+                        }
+                        state.db.set_album_status(
+                            album.lidarr_album_id,
+                            "wanted",
+                            Some(&msg),
+                        )?;
+                        return Ok(());
+                    }
+                };
+
+                let search_id = state.db.record_search_start(
+                    album.lidarr_album_id,
+                    "slskd",
+                    &query,
+                    Some(&ext_search_id),
+                )?;
+
+                // Poll slskd until search completes (bounded by timeout + buffer).
+                let max_wait = Duration::from_millis(state.cfg.slskd.search_timeout_ms + 5000);
+                let start = tokio::time::Instant::now();
+                while start.elapsed() < max_wait {
+                    sleep(Duration::from_secs(1)).await;
+                    if let Ok(st) = slskd.get_search(&ext_search_id).await
+                        && st.is_complete.unwrap_or(false)
+                    {
+                        break;
+                    }
+                }
+
+                let responses = match slskd.get_search_responses(&ext_search_id).await {
+                    Ok(r) => {
+                        state.limiter.record_slskd_success();
+                        r
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let _ = state
+                            .db
+                            .record_search_finish(search_id, 0, 0, "error", Some(&msg));
+                        state.limiter.record_slskd_failure();
+                        if state.cfg.slskd.delete_searches {
+                            let _ = slskd.delete_search(&ext_search_id).await;
+                        }
+                        state.db.set_album_status(
+                            album.lidarr_album_id,
+                            "wanted",
+                            Some(&msg),
+                        )?;
+                        return Ok(());
+                    }
+                };
+
+                if state.cfg.slskd.delete_searches {
+                    let _ = slskd.delete_search(&ext_search_id).await;
+                }
+
+                let mut scored = score_slskd_responses(
+                    album,
+                    search_id,
+                    &responses,
+                    &state.cfg.matching,
+                    |u, d| state.db.is_denylisted(u, d).ok().flatten(),
+                );
+                let best_idx = scored.iter().position(|c| c.rejected_reason.is_none());
+                if let Some(i) = best_idx {
+                    scored[i].selected = true;
+                }
+
+                let ids = state.db.replace_candidates_for_source(
+                    album.lidarr_album_id,
+                    "slskd",
+                    &scored,
+                )?;
+                let outcome = if best_idx.is_some() {
+                    "picked"
+                } else {
+                    "no_match"
+                };
+                let _ = state.db.record_search_finish(
+                    search_id,
+                    responses.len() as i64,
+                    scored.len() as i64,
+                    outcome,
+                    None,
+                );
+
+                if let Some(i) = best_idx {
+                    let cand_id = ids[i];
+                    if let Ok(Some(cand)) = state.db.get_candidate(cand_id) {
+                        state.db.mark_album_searched(album.lidarr_album_id)?;
+                        state.grab_candidate(&cand).await?;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    if tried_any {
+        let next = state.db.apply_album_backoff(
+            album.lidarr_album_id,
+            &state.cfg.rate_limit.backoff_hours,
+            "no matching candidates found",
+        )?;
+        state.db.log_event(
+            "info",
+            Some(album.lidarr_album_id),
+            &format!(
+                "no match for '{} - {}', backing off until {}",
+                album.artist_name,
+                album.album_title,
+                next.format("%Y-%m-%d %H:%M UTC")
+            ),
+        );
+    }
+
+    Ok(())
+}
+
+pub async fn download_monitor_loop(state: AppState) {
+    loop {
+        sleep(Duration::from_secs(10)).await;
+        let Some(slskd) = &state.slskd else {
+            continue;
+        };
+
+        let active = match state.db.list_downloads(true, 100) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        let slskd_dls: Vec<DownloadRecord> = active
+            .into_iter()
+            .filter(|d| d.source == "slskd" && d.status == "downloading")
+            .collect();
+        if slskd_dls.is_empty() {
+            continue;
+        }
+
+        let transfers = match slskd.get_downloads().await {
+            Ok(t) => t,
+            Err(e) => {
+                warn!(error = %e, "failed polling slskd downloads");
+                continue;
+            }
+        };
+
+        // Index transfers by (username, filename).
+        let mut by_file: HashMap<(String, String), (String, u64, u64, String)> = HashMap::new();
+        for user in transfers {
+            for dir in user.directories {
+                for f in dir.files {
+                    by_file.insert(
+                        (user.username.clone(), f.filename.clone()),
+                        (f.id, f.bytes_transferred, f.size, f.state),
+                    );
+                }
+            }
+        }
+
+        let now = Utc::now();
+        for dl in slskd_dls {
+            let mut total_bytes: u64 = 0;
+            let mut done_bytes: u64 = 0;
+            let mut all_succeeded = !dl.files.is_empty();
+            let mut any_failed = false;
+            let mut any_queued = false;
+            let mut transfer_ids = Vec::new();
+
+            for f in &dl.files {
+                total_bytes += f.size;
+                if let Some((tid, xfer, _sz, st)) =
+                    by_file.get(&(dl.username.clone(), f.filename.clone()))
+                {
+                    transfer_ids.push(tid.clone());
+                    done_bytes += *xfer;
+                    let lower = st.to_lowercase();
+                    if lower.contains("succeeded") {
+                        // ok
+                    } else if lower.contains("errored")
+                        || lower.contains("rejected")
+                        || lower.contains("cancelled")
+                        || lower.contains("timedout")
+                    {
+                        all_succeeded = false;
+                        any_failed = true;
+                    } else {
+                        all_succeeded = false;
+                        if lower.contains("queued") {
+                            any_queued = true;
+                        }
+                    }
+                } else {
+                    all_succeeded = false;
+                }
+            }
+
+            let made_progress = (done_bytes as i64) > dl.bytes_transferred;
+            let _ = state.db.update_download_progress(
+                dl.id,
+                done_bytes as i64,
+                total_bytes as i64,
+                made_progress,
+            );
+
+            if all_succeeded {
+                let import_path = resolve_slskd_import_path(&state.cfg.lidarr.slskd_download_dir, &dl.directory);
+                let import_str = import_path.display().to_string();
+                match state.lidarr.trigger_downloaded_albums_scan(&import_str).await {
+                    Ok(cmd) => {
+                        let _ = state.db.set_download_importing(dl.id, &import_str, cmd.id);
+                        let _ = state.db.set_album_status(dl.lidarr_album_id, "importing", None);
+                        state.db.log_event(
+                            "info",
+                            Some(dl.lidarr_album_id),
+                            &format!("slskd download complete, triggered lidarr scan on {import_str}"),
+                        );
+                    }
+                    Err(e) => {
+                        let msg = format!("lidarr scan trigger failed: {e}");
+                        let _ = state.db.finish_download(dl.id, "failed", Some(&msg));
+                        let _ = state.db.set_album_status(dl.lidarr_album_id, "failed", Some(&msg));
+                        state.db.log_event("error", Some(dl.lidarr_album_id), &msg);
+                    }
+                }
+                continue;
+            }
+
+            let last_prog = DateTime::parse_from_rfc3339(&dl.last_progress_at)
+                .map(|d| d.with_timezone(&Utc))
+                .unwrap_or(now);
+            let idle_secs = (now - last_prog).num_seconds().max(0) as u64;
+            let timeout = if any_queued && done_bytes == 0 {
+                state.cfg.slskd.remote_queue_timeout_secs
+            } else {
+                state.cfg.slskd.stalled_timeout_secs
+            };
+
+            if any_failed || idle_secs >= timeout {
+                let reason = if any_failed {
+                    "slskd transfer failed/rejected"
+                } else {
+                    "slskd transfer stalled/timed out"
+                };
+                for tid in transfer_ids {
+                    let _ = slskd.cancel_download(&dl.username, &tid).await;
+                }
+                let _ = state.db.finish_download(dl.id, "failed", Some(reason));
+                let _ = state.db.add_denylist(
+                    "directory",
+                    &dl.username,
+                    Some(&dl.directory),
+                    reason,
+                );
+                let _ = state
+                    .db
+                    .set_album_status(dl.lidarr_album_id, "wanted", Some(reason));
+                state.db.log_event(
+                    "warn",
+                    Some(dl.lidarr_album_id),
+                    &format!("{} for {} ({}); denylisted directory & requeued", reason, dl.username, dl.directory),
+                );
+            }
+        }
+    }
+}
+
+pub async fn import_monitor_loop(state: AppState) {
+    loop {
+        sleep(Duration::from_secs(10)).await;
+        let active = match state.db.list_downloads(true, 100) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        for dl in active.into_iter().filter(|d| d.status == "importing") {
+            let Some(cmd_id) = dl.lidarr_command_id else {
+                continue;
+            };
+            match state.lidarr.get_command(cmd_id).await {
+                Ok(cmd) => {
+                    let st = cmd.status.to_lowercase();
+                    if st == "completed" {
+                        // Verify whether Lidarr actually imported tracks for this album.
+                        let imported_ok = match state.lidarr.get_album(dl.lidarr_album_id).await {
+                            Ok(alb) => alb
+                                .statistics
+                                .and_then(|s| s.percent_of_tracks)
+                                .map(|p| p >= 50.0)
+                                .unwrap_or(true),
+                            Err(_) => true,
+                        };
+                        if imported_ok {
+                            let _ = state.db.finish_download(dl.id, "imported", None);
+                            let _ = state
+                                .db
+                                .set_album_status(dl.lidarr_album_id, "imported", None);
+                            state.db.log_event(
+                                "info",
+                                Some(dl.lidarr_album_id),
+                                &format!("imported '{} - {}' via {}", dl.artist_name, dl.album_title, dl.source),
+                            );
+                        } else {
+                            let msg = "lidarr scan completed but album tracks were not imported";
+                            let _ = state.db.finish_download(dl.id, "failed", Some(msg));
+                            if dl.source == "slskd" {
+                                let _ = state.db.add_denylist(
+                                    "directory",
+                                    &dl.username,
+                                    Some(&dl.directory),
+                                    msg,
+                                );
+                            }
+                            let _ = state
+                                .db
+                                .set_album_status(dl.lidarr_album_id, "failed", Some(msg));
+                            state.db.log_event("warn", Some(dl.lidarr_album_id), msg);
+                        }
+                    } else if st == "failed" || st == "aborted" {
+                        let msg = cmd.message.unwrap_or_else(|| format!("lidarr import {st}"));
+                        let _ = state.db.finish_download(dl.id, "failed", Some(&msg));
+                        let _ = state
+                            .db
+                            .set_album_status(dl.lidarr_album_id, "failed", Some(&msg));
+                        state.db.log_event("error", Some(dl.lidarr_album_id), &msg);
+                    }
+                }
+                Err(e) => {
+                    warn!(command_id = cmd_id, error = %e, "failed polling lidarr command");
+                }
+            }
+        }
+    }
+}
+
+fn resolve_slskd_import_path(base_download_dir: &std::path::Path, remote_dir: &str) -> PathBuf {
+    // slskd stores downloads under `<download_dir>/<leaf_directory_name>`.
+    let leaf = remote_dir
+        .rsplit(['\\', '/'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(remote_dir);
+    base_download_dir.join(leaf)
+}

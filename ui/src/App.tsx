@@ -1,0 +1,485 @@
+import { useCallback, useEffect, useState } from "preact/hooks";
+import { api } from "./api";
+import { AlbumModal } from "./components/AlbumModal";
+import type {
+  AlbumRecord,
+  DenylistEntry,
+  DownloadRecord,
+  EventRecord,
+  SystemStatusResponse,
+} from "./types";
+
+type Tab = "albums" | "downloads" | "denylist" | "events";
+
+export function App() {
+  const [tab, setTab] = useState<Tab>("albums");
+  const [status, setStatus] = useState<SystemStatusResponse | null>(null);
+  const [albums, setAlbums] = useState<AlbumRecord[]>([]);
+  const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
+  const [denylist, setDenylist] = useState<DenylistEntry[]>([]);
+  const [events, setEvents] = useState<EventRecord[]>([]);
+
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedAlbumId, setSelectedAlbumId] = useState<number | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const [denyKind, setDenyKind] = useState("user");
+  const [denyUser, setDenyUser] = useState("");
+  const [denyDir, setDenyDir] = useState("");
+  const [denyReason, setDenyReason] = useState("");
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3500);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [st, alb, dls, deny, ev] = await Promise.all([
+        api.status(),
+        api.albums(statusFilter, searchQuery),
+        api.downloads(false),
+        api.denylist(),
+        api.events(),
+      ]);
+      setStatus(st);
+      setAlbums(alb.albums);
+      setDownloads(dls.downloads);
+      setDenylist(deny.denylist);
+      setEvents(ev.events);
+    } catch (e) {
+      console.error("refresh error", e);
+    }
+  }, [statusFilter, searchQuery]);
+
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  const togglePause = async () => {
+    if (!status) return;
+    const next = !status.rate_limit.paused;
+    await api.setPaused(next);
+    showToast(next ? "paused searching" : "resumed searching");
+    refresh();
+  };
+
+  const triggerSync = async () => {
+    await api.triggerSync();
+    showToast("lidarr sync triggered");
+    setTimeout(refresh, 1500);
+  };
+
+  const resetCircuit = async () => {
+    await api.resetCircuit();
+    showToast("slskd circuit breaker reset");
+    refresh();
+  };
+
+  const submitDenylist = async (e: Event) => {
+    e.preventDefault();
+    if (!denyUser.trim()) return;
+    await api.addDenylist(denyKind, denyUser, denyDir, denyReason);
+    setDenyUser("");
+    setDenyDir("");
+    setDenyReason("");
+    showToast("added to denylist");
+    refresh();
+  };
+
+  const rl = status?.rate_limit;
+
+  return (
+    <div class="shell">
+      <header>
+        <div class="brand">
+          <h1>cratehound</h1>
+          <span>
+            sources: {status ? status.sources.join(" -> ") : "..."}
+          </span>
+        </div>
+        <div class="actions">
+          <button onClick={triggerSync}>sync lidarr</button>
+          <button class={rl?.paused ? "primary" : ""} onClick={togglePause}>
+            {rl?.paused ? "resume searching" : "pause searching"}
+          </button>
+          {rl?.circuit_open && (
+            <button class="danger" onClick={resetCircuit}>
+              reset circuit breaker
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div class="cards">
+        <div class="card">
+          <div class="card-label">Lidarr</div>
+          <div class="card-val">
+            <span class={`dot ${status?.lidarr.connected ? "ok" : "err"}`} />
+            {status?.lidarr.connected ? "connected" : "offline"}
+          </div>
+          <div class="card-sub">{status?.lidarr.detail ?? "—"}</div>
+        </div>
+
+        <div class="card">
+          <div class="card-label">slskd / Soulseek</div>
+          <div class="card-val">
+            <span class={`dot ${status?.slskd.connected ? "ok" : "err"}`} />
+            {status?.slskd.connected ? "logged in" : "disconnected"}
+          </div>
+          <div class="card-sub">{status?.slskd.detail ?? "—"}</div>
+        </div>
+
+        <div class="card">
+          <div class="card-label">Tidal (tiddl)</div>
+          <div class="card-val">
+            <span
+              class={`dot ${
+                !status?.tidal.enabled
+                  ? "muted"
+                  : status.tidal.auth_present
+                    ? "ok"
+                    : "warn"
+              }`}
+            />
+            {!status?.tidal.enabled
+              ? "disabled"
+              : status.tidal.auth_present
+                ? `ready (${status.tidal.quality})`
+                : "missing auth.json"}
+          </div>
+          <div class="card-sub">{status?.tidal.error ?? status?.tidal.tiddl_bin ?? "—"}</div>
+        </div>
+
+        <div class="card">
+          <div class="card-label">Soulseek Rate Budget</div>
+          <div class="card-val">
+            <span
+              class={`dot ${
+                rl?.circuit_open ? "err" : rl?.paused ? "warn" : rl?.ready_for_slskd ? "ok" : "warn"
+              }`}
+            />
+            {rl ? `${rl.searches_last_hour}/${rl.max_searches_per_hour} hr · ${rl.searches_last_day}/${rl.max_searches_per_day} day` : "—"}
+          </div>
+          <div class="card-sub">
+            {rl?.block_reason ?? "ready for next search"}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-label">Index &amp; Downloads</div>
+          <div class="card-val">
+            {status?.counts
+              ? `${status.counts.wanted} wanted · ${status.counts.backoff} backoff`
+              : "—"}
+          </div>
+          <div class="card-sub">
+            active dls: {status?.active_downloads ?? 0}/{status?.max_concurrent_downloads ?? 0} · imported:{" "}
+            {status?.counts?.imported ?? 0}
+          </div>
+        </div>
+      </div>
+
+      <div class="tabs">
+        <button
+          class={`tab ${tab === "albums" ? "active" : ""}`}
+          onClick={() => setTab("albums")}
+        >
+          wanted index ({status?.counts?.total ?? 0})
+        </button>
+        <button
+          class={`tab ${tab === "downloads" ? "active" : ""}`}
+          onClick={() => setTab("downloads")}
+        >
+          downloads ({downloads.length})
+        </button>
+        <button
+          class={`tab ${tab === "denylist" ? "active" : ""}`}
+          onClick={() => setTab("denylist")}
+        >
+          denylist ({denylist.length})
+        </button>
+        <button
+          class={`tab ${tab === "events" ? "active" : ""}`}
+          onClick={() => setTab("events")}
+        >
+          activity log
+        </button>
+      </div>
+
+      {tab === "albums" && (
+        <>
+          <div class="toolbar">
+            <input
+              placeholder="filter artist or album..."
+              value={searchQuery}
+              onInput={(e) => setSearchQuery((e.target as HTMLInputElement).value)}
+            />
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter((e.target as HTMLSelectElement).value)}
+            >
+              <option value="all">all statuses</option>
+              <option value="wanted">wanted</option>
+              <option value="searching">searching</option>
+              <option value="downloading">downloading</option>
+              <option value="importing">importing</option>
+              <option value="backoff">backoff</option>
+              <option value="failed">failed</option>
+              <option value="imported">imported</option>
+              <option value="ignored">ignored</option>
+            </select>
+          </div>
+
+          <table>
+            <thead>
+              <tr>
+                <th>artist / album</th>
+                <th>status</th>
+                <th>tracks</th>
+                <th>attempts</th>
+                <th>next eligible</th>
+                <th>last note</th>
+              </tr>
+            </thead>
+            <tbody>
+              {albums.length === 0 ? (
+                <tr>
+                  <td colSpan={6} class="muted">
+                    no albums match current filter
+                  </td>
+                </tr>
+              ) : (
+                albums.map((a) => (
+                  <tr
+                    key={a.lidarr_album_id}
+                    class="clickable"
+                    onClick={() => setSelectedAlbumId(a.lidarr_album_id)}
+                  >
+                    <td>
+                      <div>
+                        <strong>{a.artist_name}</strong> — {a.album_title}
+                      </div>
+                      {a.manual_priority && (
+                        <span class="mono" style={{ color: "var(--accent)" }}>
+                          priority queued
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <span class={`badge ${a.status}`}>{a.status}</span>
+                    </td>
+                    <td class="mono">{a.track_count}</td>
+                    <td class="mono">{a.search_attempts}</td>
+                    <td class="mono muted">
+                      {a.next_eligible_at
+                        ? new Date(a.next_eligible_at).toLocaleString()
+                        : "now"}
+                    </td>
+                    <td class="mono muted">{a.last_error ?? "—"}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </>
+      )}
+
+      {tab === "downloads" && (
+        <table>
+          <thead>
+            <tr>
+              <th>album</th>
+              <th>source / peer</th>
+              <th>status</th>
+              <th>progress</th>
+              <th>started</th>
+            </tr>
+          </thead>
+          <tbody>
+            {downloads.length === 0 ? (
+              <tr>
+                <td colSpan={5} class="muted">
+                  no downloads yet
+                </td>
+              </tr>
+            ) : (
+              downloads.map((d) => {
+                const pct =
+                  d.bytes_total > 0
+                    ? Math.min(100, Math.round((d.bytes_transferred / d.bytes_total) * 100))
+                    : d.status === "imported"
+                      ? 100
+                      : 0;
+                return (
+                  <tr key={d.id}>
+                    <td>
+                      <div>
+                        {d.artist_name} — {d.album_title}
+                      </div>
+                      {d.error_message && (
+                        <div class="mono" style={{ color: "var(--err)" }}>
+                          {d.error_message}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <span class={`badge ${d.source}`}>{d.source}</span>{" "}
+                      <span class="mono">{d.username}</span>
+                      <div class="muted mono">{d.directory}</div>
+                    </td>
+                    <td>
+                      <span class={`badge ${d.status}`}>{d.status}</span>
+                    </td>
+                    <td>
+                      {d.bytes_total > 0 ? (
+                        <div>
+                          <div class="progress-bar">
+                            <div class="progress-fill" style={{ width: `${pct}%` }} />
+                          </div>
+                          <div class="mono muted">
+                            {pct}% ({(d.bytes_transferred / 1e6).toFixed(1)} /{" "}
+                            {(d.bytes_total / 1e6).toFixed(1)} MB)
+                          </div>
+                        </div>
+                      ) : (
+                        <span class="mono muted">{d.status}</span>
+                      )}
+                    </td>
+                    <td class="mono muted">{new Date(d.started_at).toLocaleString()}</td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      )}
+
+      {tab === "denylist" && (
+        <>
+          <form class="inline-form" onSubmit={submitDenylist}>
+            <select
+              value={denyKind}
+              onChange={(e) => setDenyKind((e.target as HTMLSelectElement).value)}
+            >
+              <option value="user">user</option>
+              <option value="directory">directory</option>
+            </select>
+            <input
+              placeholder="soulseek username"
+              value={denyUser}
+              onInput={(e) => setDenyUser((e.target as HTMLInputElement).value)}
+            />
+            {denyKind === "directory" && (
+              <input
+                placeholder="remote directory"
+                value={denyDir}
+                onInput={(e) => setDenyDir((e.target as HTMLInputElement).value)}
+              />
+            )}
+            <input
+              placeholder="reason (optional)"
+              value={denyReason}
+              onInput={(e) => setDenyReason((e.target as HTMLInputElement).value)}
+            />
+            <button class="primary" type="submit">
+              add entry
+            </button>
+          </form>
+
+          <table>
+            <thead>
+              <tr>
+                <th>kind</th>
+                <th>username</th>
+                <th>directory</th>
+                <th>reason</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {denylist.length === 0 ? (
+                <tr>
+                  <td colSpan={5} class="muted">
+                    denylist is empty
+                  </td>
+                </tr>
+              ) : (
+                denylist.map((entry) => (
+                  <tr key={entry.id}>
+                    <td class="mono">{entry.kind}</td>
+                    <td class="mono">{entry.username}</td>
+                    <td class="mono muted">{entry.directory ?? "—"}</td>
+                    <td class="muted">{entry.reason}</td>
+                    <td>
+                      <button
+                        class="danger"
+                        onClick={async () => {
+                          await api.deleteDenylist(entry.id);
+                          showToast("removed from denylist");
+                          refresh();
+                        }}
+                      >
+                        remove
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </>
+      )}
+
+      {tab === "events" && (
+        <table>
+          <thead>
+            <tr>
+              <th>time</th>
+              <th>level</th>
+              <th>message</th>
+            </tr>
+          </thead>
+          <tbody>
+            {events.map((ev) => (
+              <tr key={ev.id}>
+                <td class="mono muted" style={{ whiteSpace: "nowrap" }}>
+                  {new Date(ev.created_at).toLocaleString()}
+                </td>
+                <td>
+                  <span
+                    class={`badge ${
+                      ev.level === "error"
+                        ? "failed"
+                        : ev.level === "warn"
+                          ? "downloading"
+                          : "wanted"
+                    }`}
+                  >
+                    {ev.level}
+                  </span>
+                </td>
+                <td class="mono">{ev.message}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      {selectedAlbumId !== null && (
+        <AlbumModal
+          albumId={selectedAlbumId}
+          tidalEnabled={Boolean(status?.tidal.enabled)}
+          onClose={() => setSelectedAlbumId(null)}
+          onToast={showToast}
+          onMutated={refresh}
+        />
+      )}
+
+      {toast && <div class="toast">{toast}</div>}
+    </div>
+  );
+}

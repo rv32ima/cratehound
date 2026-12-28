@@ -1,0 +1,215 @@
+use crate::config::TidalConfig;
+use anyhow::{Context, Result, bail};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::process::Command;
+
+#[derive(Clone)]
+pub struct TidalClient {
+    cfg: TidalConfig,
+    http: Client,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TidalHealth {
+    pub enabled: bool,
+    pub auth_present: bool,
+    pub tiddl_bin: String,
+    pub quality: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TiddlAuthFile {
+    token: Option<String>,
+    access_token: Option<String>,
+    country_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TidalSearchResponse {
+    #[serde(default)]
+    items: Vec<TidalAlbumItem>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TidalAlbumItem {
+    pub id: i64,
+    pub title: String,
+    #[serde(default)]
+    pub number_of_tracks: u32,
+    pub audio_quality: Option<String>,
+    pub release_date: Option<String>,
+    pub artist: Option<TidalArtist>,
+    #[serde(default)]
+    pub artists: Vec<TidalArtist>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TidalArtist {
+    pub name: String,
+}
+
+impl TidalAlbumItem {
+    pub fn primary_artist(&self) -> String {
+        if let Some(a) = &self.artist {
+            return a.name.clone();
+        }
+        if let Some(a) = self.artists.first() {
+            return a.name.clone();
+        }
+        String::new()
+    }
+}
+
+impl TidalClient {
+    pub fn new(cfg: TidalConfig) -> Result<Self> {
+        let http = Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()?;
+        Ok(Self { cfg, http })
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.cfg.enabled
+    }
+
+    fn auth_file_path(&self) -> PathBuf {
+        self.cfg.tiddl_path.join("auth.json")
+    }
+
+    fn load_auth(&self) -> Result<(String, String)> {
+        let path = self.auth_file_path();
+        let raw = fs::read_to_string(&path)
+            .with_context(|| format!("missing tiddl auth file at {}", path.display()))?;
+        let parsed: TiddlAuthFile = serde_json::from_str(&raw)
+            .with_context(|| format!("invalid JSON in {}", path.display()))?;
+        let token = parsed
+            .token
+            .or(parsed.access_token)
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("no token/access_token in {}", path.display()))?;
+        let cc = parsed
+            .country_code
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or_else(|| self.cfg.country_code.clone());
+        Ok((token, cc))
+    }
+
+    pub fn health(&self) -> TidalHealth {
+        if !self.cfg.enabled {
+            return TidalHealth {
+                enabled: false,
+                auth_present: false,
+                tiddl_bin: self.cfg.tiddl_bin.display().to_string(),
+                quality: self.cfg.quality.clone(),
+                error: None,
+            };
+        }
+        match self.load_auth() {
+            Ok(_) => TidalHealth {
+                enabled: true,
+                auth_present: true,
+                tiddl_bin: self.cfg.tiddl_bin.display().to_string(),
+                quality: self.cfg.quality.clone(),
+                error: None,
+            },
+            Err(e) => TidalHealth {
+                enabled: true,
+                auth_present: false,
+                tiddl_bin: self.cfg.tiddl_bin.display().to_string(),
+                quality: self.cfg.quality.clone(),
+                error: Some(e.to_string()),
+            },
+        }
+    }
+
+    pub async fn search_albums(&self, query: &str) -> Result<Vec<TidalAlbumItem>> {
+        let (token, country_code) = self.load_auth()?;
+        let resp = self
+            .http
+            .get("https://api.tidal.com/v1/search/albums")
+            .header("Authorization", format!("Bearer {token}"))
+            .query(&[
+                ("query", query),
+                ("countryCode", country_code.as_str()),
+                ("limit", "10"),
+            ])
+            .send()
+            .await
+            .context("tidal album search request failed")?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            bail!("tidal search returned {status}: {text}");
+        }
+        let body: TidalSearchResponse = resp.json().await?;
+        Ok(body.items)
+    }
+
+    /// Runs `tiddl download url <album_url_or_id>` into a dedicated per-download staging folder.
+    /// Returns the path of the downloaded staging directory for Lidarr import.
+    pub async fn download_album(&self, tidal_album_id_or_url: &str, staging_dir: &Path) -> Result<PathBuf> {
+        fs::create_dir_all(staging_dir).with_context(|| {
+            format!(
+                "failed to create tidal staging dir {}",
+                staging_dir.display()
+            )
+        })?;
+
+        let target = normalize_tidal_target(tidal_album_id_or_url);
+        let template = format!(
+            "{}/{{album.artist}}/{{album.title}}/{{item.number:02d}} - {{item.title}}",
+            staging_dir.display()
+        );
+
+        let output = Command::new(&self.cfg.tiddl_bin)
+            .env("TIDDL_PATH", &self.cfg.tiddl_path)
+            .args([
+                "download",
+                "url",
+                &target,
+                "--quality",
+                &self.cfg.quality,
+                "-o",
+                &template,
+            ])
+            .output()
+            .await
+            .with_context(|| {
+                format!(
+                    "failed to spawn tiddl binary '{}'",
+                    self.cfg.tiddl_bin.display()
+                )
+            })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            bail!(
+                "tiddl exited with {}: {} {}",
+                output.status,
+                stderr.trim(),
+                stdout.trim()
+            );
+        }
+
+        Ok(staging_dir.to_path_buf())
+    }
+}
+
+pub fn normalize_tidal_target(input: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("album/")
+    {
+        trimmed.to_string()
+    } else {
+        format!("album/{trimmed}")
+    }
+}

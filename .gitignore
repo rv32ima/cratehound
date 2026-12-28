@@ -1,0 +1,10 @@
+/target
+result
+result-*
+*.db
+*.db-shm
+*.db-wal
+.direnv
+config.toml
+ui/node_modules
+ui/dist
