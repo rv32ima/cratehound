@@ -4,10 +4,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use tokio::sync::broadcast;
 
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+    notify_tx: broadcast::Sender<()>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,8 +185,10 @@ impl Database {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
 
+        let (notify_tx, _) = broadcast::channel(64);
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            notify_tx,
         };
         db.migrate()?;
         Ok(db)
@@ -194,11 +198,21 @@ impl Database {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        let (notify_tx, _) = broadcast::channel(64);
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            notify_tx,
         };
         db.migrate()?;
         Ok(db)
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.notify_tx.subscribe()
+    }
+
+    pub fn notify(&self) {
+        let _ = self.notify_tx.send(());
     }
 
     fn migrate(&self) -> Result<()> {
@@ -322,6 +336,8 @@ impl Database {
             "DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 2000)",
             [],
         );
+        drop(conn);
+        self.notify();
     }
 
     pub fn list_events(&self, limit: i64) -> Result<Vec<EventRecord>> {
@@ -505,6 +521,8 @@ impl Database {
             "UPDATE albums SET status = ?1, last_error = ?2, updated_at = ?3 WHERE lidarr_album_id = ?4",
             params![status, last_error, now, lidarr_album_id],
         )?;
+        drop(conn);
+        self.notify();
         Ok(())
     }
 
@@ -907,6 +925,8 @@ impl Database {
                 "UPDATE downloads SET bytes_transferred = ?1, bytes_total = CASE WHEN ?2 > 0 THEN ?2 ELSE bytes_total END, last_progress_at = ?3 WHERE id = ?4",
                 params![bytes_transferred, bytes_total, now, download_id],
             )?;
+            drop(conn);
+            self.notify();
         } else {
             conn.execute(
                 "UPDATE downloads SET bytes_transferred = ?1, bytes_total = CASE WHEN ?2 > 0 THEN ?2 ELSE bytes_total END WHERE id = ?3",
@@ -958,6 +978,8 @@ impl Database {
             "UPDATE downloads SET status = ?1, completed_at = ?2, error_message = ?3 WHERE id = ?4",
             params![status, now, error_message, download_id],
         )?;
+        drop(conn);
+        self.notify();
         Ok(())
     }
 

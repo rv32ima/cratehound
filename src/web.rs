@@ -1,10 +1,13 @@
 use crate::workers::AppState;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::{delete, get, post};
 use axum::Router;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
+use tokio::time::{Instant, interval};
 use tower_http::trace::TraceLayer;
 
 const INDEX_HTML: &str = include_str!("../ui/dist/index.html");
@@ -12,6 +15,7 @@ const INDEX_HTML: &str = include_str!("../ui/dist/index.html");
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/api/ws", get(api_ws))
         .route("/api/status", get(api_status))
         .route("/api/pause", post(api_pause))
         .route("/api/circuit/reset", post(api_circuit_reset))
@@ -33,6 +37,50 @@ pub fn router(state: AppState) -> Router {
 
 async fn index() -> Html<&'static str> {
     Html(INDEX_HTML)
+}
+
+async fn api_ws(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws(socket, state))
+}
+
+async fn handle_ws(mut socket: WebSocket, state: AppState) {
+    let mut rx = state.db.subscribe();
+    let mut heartbeat = interval(Duration::from_secs(5));
+    let mut last_sent = Instant::now() - Duration::from_secs(1);
+
+    if socket.send(Message::Text("refresh".into())).await.is_err() {
+        return;
+    }
+
+    loop {
+        tokio::select! {
+            res = rx.recv() => {
+                match res {
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if last_sent.elapsed() >= Duration::from_millis(300) {
+                            last_sent = Instant::now();
+                            if socket.send(Message::Text("refresh".into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = heartbeat.tick() => {
+                if socket.send(Message::Text("tick".into())).await.is_err() {
+                    break;
+                }
+            }
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]

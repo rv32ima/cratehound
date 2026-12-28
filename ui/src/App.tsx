@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api";
 import { AlbumModal } from "./components/AlbumModal";
 import type {
@@ -23,6 +23,8 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedAlbumId, setSelectedAlbumId] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [wsTick, setWsTick] = useState(0);
 
   const [denyKind, setDenyKind] = useState("user");
   const [denyUser, setDenyUser] = useState("");
@@ -53,11 +55,54 @@ export function App() {
     }
   }, [statusFilter, searchQuery]);
 
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+
   useEffect(() => {
     refresh();
-    const timer = setInterval(refresh, 5000);
-    return () => clearInterval(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let closed = false;
+    let backoffMs = 1000;
+
+    const connect = () => {
+      if (closed) return;
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${window.location.host}/api/ws`);
+
+      ws.onopen = () => {
+        setWsConnected(true);
+        backoffMs = 1000;
+      };
+
+      ws.onmessage = () => {
+        refreshRef.current();
+        setWsTick((t) => t + 1);
+      };
+
+      ws.onclose = () => {
+        setWsConnected(false);
+        if (!closed) {
+          reconnectTimer = window.setTimeout(connect, backoffMs);
+          backoffMs = Math.min(backoffMs * 2, 10000);
+        }
+      };
+
+      ws.onerror = () => {
+        ws?.close();
+      };
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, []);
 
   const togglePause = async () => {
     if (!status) return;
@@ -99,6 +144,10 @@ export function App() {
           <h1>cratehound</h1>
           <span>
             sources: {status ? status.sources.join(" -> ") : "..."}
+          </span>
+          <span class="mono" style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+            <span class={`dot ${wsConnected ? "ok" : "warn"}`} />
+            {wsConnected ? "live" : "reconnecting"}
           </span>
         </div>
         <div class="actions">
@@ -481,6 +530,7 @@ export function App() {
         <AlbumModal
           albumId={selectedAlbumId}
           tidalEnabled={Boolean(status?.tidal.enabled)}
+          refreshTick={wsTick}
           onClose={() => setSelectedAlbumId(null)}
           onToast={showToast}
           onMutated={refresh}

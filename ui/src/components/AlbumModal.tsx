@@ -5,6 +5,7 @@ import type { AlbumDetailResponse } from "../types";
 interface Props {
   albumId: number;
   tidalEnabled: boolean;
+  refreshTick: number;
   onClose: () => void;
   onToast: (msg: string) => void;
   onMutated: () => void;
@@ -13,6 +14,7 @@ interface Props {
 export function AlbumModal({
   albumId,
   tidalEnabled,
+  refreshTick,
   onClose,
   onToast,
   onMutated,
@@ -32,7 +34,7 @@ export function AlbumModal({
 
   useEffect(() => {
     load();
-  }, [albumId]);
+  }, [albumId, refreshTick]);
 
   if (!detail) {
     return (

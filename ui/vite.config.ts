@@ -6,7 +6,10 @@ export default defineConfig({
   plugins: [preact(), viteSingleFile()],
   server: {
     proxy: {
-      "/api": "http://127.0.0.1:8265",
+      "/api": {
+        target: "http://127.0.0.1:8265",
+        ws: true,
+      },
     },
   },
   build: {
