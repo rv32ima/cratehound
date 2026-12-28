@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="cratehound logo" width="128" />
+</p>
+
 # cratehound
 
 Rate-limit-safe Rust daemon + embedded Preact/Vite/TS web UI bridging **Lidarr**, **slskd (Soulseek)**, and **Tidal (`tiddl`)**.

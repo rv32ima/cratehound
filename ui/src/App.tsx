@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api";
 import { AlbumModal } from "./components/AlbumModal";
+import { Logo } from "./components/Logo";
 import type {
   AlbumRecord,
   DenylistEntry,
@@ -140,7 +141,8 @@ export function App() {
   return (
     <div class="shell">
       <header>
-        <div class="brand">
+        <div class="brand" style={{ alignItems: "center" }}>
+          <Logo size={36} />
           <h1>cratehound</h1>
           <span>
             sources: {status ? status.sources.join(" -> ") : "..."}
