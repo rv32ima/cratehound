@@ -58,6 +58,8 @@ export const api = {
     req<{ downloads: DownloadRecord[] }>(
       `/api/downloads?active_only=${activeOnly ? "true" : "false"}`
     ),
+  reimportDownload: (id: number) =>
+    req<{ command_id: number }>(`/api/downloads/${id}/reimport`, { method: "POST" }),
   denylist: () => req<{ denylist: DenylistEntry[] }>("/api/denylist"),
   addDenylist: (kind: string, username: string, directory: string, reason: string) =>
     req<{ ok: boolean }>("/api/denylist", {

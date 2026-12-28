@@ -241,6 +241,74 @@ impl AppState {
 
         Ok(dl_id)
     }
+
+    pub async fn reimport_download(&self, download_id: i64) -> Result<i64> {
+        let dl = self
+            .db
+            .get_download(download_id)?
+            .ok_or_else(|| anyhow::anyhow!("download #{download_id} not found"))?;
+
+        let (local_dir, import_dir) = if let Some(ref existing) = dl.import_path {
+            let p = PathBuf::from(existing);
+            (p.clone(), p)
+        } else if dl.source == "slskd" {
+            let local = resolve_slskd_import_path(&self.cfg.slskd.download_dir, &dl.directory);
+            let lidarr = resolve_slskd_import_path(&self.cfg.lidarr.slskd_download_dir, &dl.directory);
+            (local, lidarr)
+        } else {
+            let staging = self
+                .cfg
+                .tidal
+                .download_dir
+                .join(format!("album-{}-dl-{}", dl.lidarr_album_id, dl.id));
+            let lidarr_staging = self
+                .cfg
+                .lidarr_tidal_download_dir()
+                .join(format!("album-{}-dl-{}", dl.lidarr_album_id, dl.id));
+            (staging, lidarr_staging)
+        };
+
+        if !local_dir.exists() {
+            bail!(
+                "download directory {} no longer exists on disk",
+                local_dir.display()
+            );
+        }
+
+        if let Ok(Some(alb)) = self.db.get_album(dl.lidarr_album_id) {
+            let artist = alb.artist_name.clone();
+            let title = alb.album_title.clone();
+            let dir_for_tag = local_dir.clone();
+            if let Ok(Ok(n)) = tokio::task::spawn_blocking(move || {
+                tagger::fixup_album_tags(&dir_for_tag, &artist, &title)
+            })
+            .await
+            {
+                tracing::info!(
+                    download_id,
+                    album_id = dl.lidarr_album_id,
+                    updated_files = n,
+                    "normalized audio tags before reimport"
+                );
+            }
+        }
+
+        let import_str = import_dir.display().to_string();
+        let cmd = self
+            .lidarr
+            .trigger_downloaded_albums_scan(&import_str)
+            .await?;
+        self.db
+            .set_download_importing(dl.id, &import_str, cmd.id)?;
+        self.db
+            .set_album_status(dl.lidarr_album_id, "importing", None)?;
+        self.db.log_event(
+            "info",
+            Some(dl.lidarr_album_id),
+            &format!("manual reimport triggered on {import_str} (command #{})", cmd.id),
+        );
+        Ok(cmd.id)
+    }
 }
 
 pub async fn lidarr_sync_loop(state: AppState) {

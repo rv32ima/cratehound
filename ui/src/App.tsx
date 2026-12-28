@@ -354,12 +354,13 @@ export function App() {
               <th>status</th>
               <th>progress</th>
               <th>started</th>
+              <th>action</th>
             </tr>
           </thead>
           <tbody>
             {downloads.length === 0 ? (
               <tr>
-                <td colSpan={5} class="muted">
+                <td colSpan={6} class="muted">
                   no downloads yet
                 </td>
               </tr>
@@ -371,6 +372,8 @@ export function App() {
                     : d.status === "imported"
                       ? 100
                       : 0;
+                const canReimport =
+                  d.status === "failed" || d.status === "completed";
                 return (
                   <tr key={d.id}>
                     <td>
@@ -407,6 +410,23 @@ export function App() {
                       )}
                     </td>
                     <td class="mono muted">{new Date(d.started_at).toLocaleString()}</td>
+                    <td>
+                      {canReimport && (
+                        <button
+                          onClick={async () => {
+                            try {
+                              await api.reimportDownload(d.id);
+                              showToast(`reimporting ${d.album_title}`);
+                              refresh();
+                            } catch (e) {
+                              showToast(`reimport failed: ${e}`);
+                            }
+                          }}
+                        >
+                          reimport
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 );
               })

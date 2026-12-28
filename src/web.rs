@@ -28,6 +28,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/albums/{id}/tidal", post(api_grab_tidal_manual))
         .route("/api/candidates/{id}/grab", post(api_grab_candidate))
         .route("/api/downloads", get(api_list_downloads))
+        .route("/api/downloads/{id}/reimport", post(api_reimport_download))
         .route("/api/denylist", get(api_list_denylist).post(api_add_denylist))
         .route("/api/denylist/{id}", delete(api_delete_denylist))
         .route("/api/events", get(api_list_events))
@@ -310,6 +311,16 @@ async fn api_list_downloads(
     match state.db.list_downloads(q.active_only.unwrap_or(false), 100) {
         Ok(downloads) => Json(serde_json::json!({ "downloads": downloads })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn api_reimport_download(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match state.reimport_download(id).await {
+        Ok(cmd_id) => Json(serde_json::json!({ "command_id": cmd_id })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }
 

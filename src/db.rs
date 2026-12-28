@@ -911,6 +911,25 @@ impl Database {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
+    pub fn get_download(&self, download_id: i64) -> Result<Option<DownloadRecord>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            r#"
+            SELECT d.id, d.lidarr_album_id, COALESCE(a.artist_name, ''), COALESCE(a.album_title, ''),
+                   d.candidate_id, d.source, d.username, d.directory, d.external_id, d.files_json,
+                   d.status, d.bytes_total, d.bytes_transferred, d.import_path, d.lidarr_command_id,
+                   d.started_at, d.last_progress_at, d.completed_at, d.error_message
+            FROM downloads d
+            LEFT JOIN albums a ON a.lidarr_album_id = d.lidarr_album_id
+            WHERE d.id = ?1
+            "#,
+            params![download_id],
+            row_to_download,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
     pub fn update_download_progress(
         &self,
         download_id: i64,
@@ -945,9 +964,11 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE downloads SET status = 'importing', import_path = ?1, lidarr_command_id = ?2, last_progress_at = ?3 WHERE id = ?4",
+            "UPDATE downloads SET status = 'importing', import_path = ?1, lidarr_command_id = ?2, completed_at = NULL, error_message = NULL, last_progress_at = ?3 WHERE id = ?4",
             params![import_path, lidarr_command_id, now, download_id],
         )?;
+        drop(conn);
+        self.notify();
         Ok(())
     }
 
