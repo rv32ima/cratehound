@@ -452,7 +452,11 @@ export function App() {
                     <td>
                       <span class={`badge ${d.source}`}>{d.source}</span>{" "}
                       <span class="mono">{d.username}</span>
-                      <div class="muted mono">{d.directory}</div>
+                      <div class="muted mono">
+                        {d.directory.startsWith("https://bandcamp.com/download?")
+                          ? "bandcamp collection"
+                          : d.directory}
+                      </div>
                     </td>
                     <td>
                       <span class={`badge ${d.status}`}>{d.status}</span>

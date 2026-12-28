@@ -279,12 +279,19 @@ impl AppState {
         if !self.bandcamp.is_enabled() {
             bail!("bandcamp integration is not enabled in config");
         }
+        let label = self
+            .db
+            .get_album(album_id)
+            .ok()
+            .flatten()
+            .map(|a| format!("{} - {}", a.artist_name, a.album_title))
+            .unwrap_or_else(|| "bandcamp collection".to_string());
         let dl_id = self.db.create_download(
             album_id,
             candidate_id,
             "bandcamp",
             "bandcamp",
-            redownload_url,
+            &label,
             Some(redownload_url),
             &[],
             0,
