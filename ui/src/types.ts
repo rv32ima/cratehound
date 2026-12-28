@@ -60,6 +60,7 @@ export interface SystemStatusResponse {
   active_downloads: number;
   max_concurrent_downloads: number;
   sources: string[];
+  discord_configured: boolean;
 }
 
 export interface TrackInfo {

@@ -2,6 +2,7 @@ mod config;
 mod db;
 mod lidarr;
 mod matcher;
+mod notify;
 mod rate_limit;
 mod slskd;
 mod tagger;
@@ -63,6 +64,7 @@ async fn main() -> Result<()> {
     };
     let tidal = TidalClient::new(cfg.tidal.clone())?;
     let limiter = SearchRateLimiter::new(cfg.rate_limit.clone(), cfg.tidal.clone(), db.clone());
+    let notifier = notify::DiscordNotifier::new(&cfg.notifications, cfg.discord_webhook_url()?);
 
     let state = AppState {
         cfg: cfg.clone(),
@@ -71,6 +73,7 @@ async fn main() -> Result<()> {
         slskd,
         tidal,
         limiter,
+        notifier,
         sync_notify: Arc::new(Notify::new()),
     };
 

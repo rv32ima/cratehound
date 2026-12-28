@@ -74,4 +74,5 @@ export const api = {
   deleteDenylist: (id: number) =>
     req<{ ok: boolean }>(`/api/denylist/${id}`, { method: "DELETE" }),
   events: () => req<{ events: EventRecord[] }>("/api/events"),
+  testNotification: () => req<{ ok: boolean }>("/api/notifications/test", { method: "POST" }),
 };

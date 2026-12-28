@@ -2,6 +2,7 @@ use crate::config::{Config, SourceKind, TranscodeAction};
 use crate::db::{AlbumRecord, CandidateRecord, Database, DownloadRecord};
 use crate::lidarr::LidarrClient;
 use crate::matcher::{build_search_query, score_slskd_responses, score_tidal_results};
+use crate::notify::{AlertSeverity, DiscordNotifier};
 use crate::rate_limit::SearchRateLimiter;
 use crate::slskd::SlskdClient;
 use crate::tagger;
@@ -24,6 +25,7 @@ pub struct AppState {
     pub slskd: Option<SlskdClient>,
     pub tidal: TidalClient,
     pub limiter: SearchRateLimiter,
+    pub notifier: DiscordNotifier,
     pub sync_notify: Arc<Notify>,
 }
 
@@ -231,6 +233,15 @@ impl AppState {
                             Some(album_id),
                             "tidal circuit breaker tripped after tiddl error / 429",
                         );
+                        state.notifier.notify(
+                            "tidal_circuit_open",
+                            AlertSeverity::Error,
+                            "Tidal circuit breaker tripped",
+                            &format!(
+                                "Tidal paused for {}m after download error: {msg}",
+                                state.cfg.tidal.circuit_breaker_cooldown_secs / 60
+                            ),
+                        );
                     }
                     let _ = state.db.finish_download(dl_id, "failed", Some(&msg));
                     let _ = state.db.set_album_status(album_id, "failed", Some(&msg));
@@ -429,11 +440,32 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                     Err(e) => {
                         let msg = e.to_string();
                         let is_429 = msg.contains("429") || msg.to_lowercase().contains("too many requests");
+                        let is_auth = msg.contains("401")
+                            || msg.contains("403")
+                            || msg.contains("auth.json")
+                            || msg.to_lowercase().contains("auth refresh failed");
+                        if is_auth {
+                            state.notifier.notify(
+                                "tidal_auth_error",
+                                AlertSeverity::Error,
+                                "Tidal auth / account error",
+                                &format!("Tidal search failed with auth error: {msg}"),
+                            );
+                        }
                         if state.limiter.record_tidal_failure(is_429) {
                             state.db.log_event(
                                 "error",
                                 Some(album.lidarr_album_id),
                                 "tidal circuit breaker tripped after search error / 429",
+                            );
+                            state.notifier.notify(
+                                "tidal_circuit_open",
+                                AlertSeverity::Error,
+                                "Tidal circuit breaker tripped",
+                                &format!(
+                                    "Tidal paused for {}m after search error: {msg}",
+                                    state.cfg.tidal.circuit_breaker_cooldown_secs / 60
+                                ),
                             );
                         }
                         let _ = state
@@ -456,6 +488,12 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                     Ok(true) => {}
                     Ok(false) => {
                         warn!("slskd is not connected/logged into soulseek; skipping search");
+                        state.notifier.notify(
+                            "slskd_disconnected",
+                            AlertSeverity::Warn,
+                            "Soulseek (slskd) disconnected",
+                            "slskd is not connected or logged into Soulseek; searches are paused until it reconnects.",
+                        );
                         state.db.set_album_status(
                             album.lidarr_album_id,
                             "wanted",
@@ -465,6 +503,12 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                     }
                     Err(e) => {
                         warn!(error = %e, "failed to check slskd state");
+                        state.notifier.notify(
+                            "slskd_unreachable",
+                            AlertSeverity::Error,
+                            "slskd unreachable",
+                            &format!("Failed to reach slskd API: {e}"),
+                        );
                         state.db.set_album_status(
                             album.lidarr_album_id,
                             "wanted",
@@ -512,6 +556,15 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                                 "error",
                                 Some(album.lidarr_album_id),
                                 "slskd circuit breaker tripped after consecutive search failures",
+                            );
+                            state.notifier.notify(
+                                "slskd_circuit_open",
+                                AlertSeverity::Error,
+                                "Soulseek (slskd) circuit breaker tripped",
+                                &format!(
+                                    "Soulseek searches paused for {}m after consecutive errors: {msg}",
+                                    state.cfg.rate_limit.circuit_breaker_cooldown_secs / 60
+                                ),
                             );
                         }
                         state.db.set_album_status(

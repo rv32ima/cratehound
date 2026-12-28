@@ -20,9 +20,37 @@ pub struct Config {
     pub matching: MatchingConfig,
     #[serde(default)]
     pub transcode_check: TranscodeCheckConfig,
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
     /// Ordered list of enabled sources to try for each album, e.g. ["tidal", "slskd"].
     #[serde(default = "default_sources")]
     pub sources: Vec<SourceKind>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct NotificationsConfig {
+    pub discord_webhook_url: Option<String>,
+    pub discord_webhook_url_file: Option<PathBuf>,
+    /// Label included in alert titles (e.g. "peer2peer", "pawpatch").
+    pub hostname: Option<String>,
+    /// Minimum seconds between duplicate alerts of the same alert key.
+    #[serde(default = "default_notify_cooldown_secs")]
+    pub cooldown_secs: u64,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            discord_webhook_url: None,
+            discord_webhook_url_file: None,
+            hostname: None,
+            cooldown_secs: default_notify_cooldown_secs(),
+        }
+    }
+}
+
+fn default_notify_cooldown_secs() -> u64 {
+    900
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -439,6 +467,20 @@ impl Config {
 
     pub fn slskd_api_key(&self) -> Result<String> {
         resolve_secret(&self.slskd.api_key, &self.slskd.api_key_file, "slskd")
+    }
+
+    pub fn discord_webhook_url(&self) -> Result<Option<String>> {
+        if self.notifications.discord_webhook_url.is_none()
+            && self.notifications.discord_webhook_url_file.is_none()
+        {
+            return Ok(None);
+        }
+        resolve_secret(
+            &self.notifications.discord_webhook_url,
+            &self.notifications.discord_webhook_url_file,
+            "discord_webhook_url",
+        )
+        .map(Some)
     }
 
     pub fn lidarr_tidal_download_dir(&self) -> PathBuf {

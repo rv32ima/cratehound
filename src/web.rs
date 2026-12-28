@@ -32,6 +32,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/denylist", get(api_list_denylist).post(api_add_denylist))
         .route("/api/denylist/{id}", delete(api_delete_denylist))
         .route("/api/events", get(api_list_events))
+        .route("/api/notifications/test", post(api_test_notification))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -141,6 +142,7 @@ async fn api_status(State(state): State<AppState>) -> impl IntoResponse {
         "active_downloads": active_downloads,
         "max_concurrent_downloads": state.cfg.matching.max_concurrent_downloads,
         "sources": state.cfg.sources,
+        "discord_configured": state.notifier.is_configured(),
     }))
 }
 
@@ -373,5 +375,12 @@ async fn api_list_events(State(state): State<AppState>) -> impl IntoResponse {
     match state.db.list_events(100) {
         Ok(events) => Json(serde_json::json!({ "events": events })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn api_test_notification(State(state): State<AppState>) -> impl IntoResponse {
+    match state.notifier.send_test().await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }

@@ -155,6 +155,20 @@ export function App() {
           <button class={rl?.paused ? "primary" : ""} onClick={togglePause}>
             {rl?.paused ? "resume searching" : "pause searching"}
           </button>
+          {status?.discord_configured && (
+            <button
+              onClick={async () => {
+                try {
+                  await api.testNotification();
+                  showToast("sent test discord alert");
+                } catch (e) {
+                  showToast(`webhook test failed: ${e}`);
+                }
+              }}
+            >
+              test webhook
+            </button>
+          )}
           {(rl?.circuit_open || rl?.tidal?.circuit_open) && (
             <button class="danger" onClick={resetCircuit}>
               reset circuit breaker

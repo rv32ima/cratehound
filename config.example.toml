@@ -68,3 +68,8 @@ min_cliff_db = 28.0
 max_noise_floor_db = -72.0
 min_reference_db = -55.0
 sample_tracks = 3
+
+[notifications]
+# discord_webhook_url_file = "/run/secrets/discord-webhook-url"
+hostname = "peer2peer"
+cooldown_secs = 900
