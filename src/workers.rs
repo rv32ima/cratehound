@@ -465,6 +465,74 @@ impl AppState {
         );
         Ok(cmd.id)
     }
+
+    /// Downloads a purchased Bandcamp album directly into `<music_dir>/<Artist>/<Album>/`,
+    /// bypassing Lidarr/MusicBrainz completely for obscure releases.
+    pub async fn pull_bandcamp_direct(&self, item_key: &str) -> Result<String> {
+        if !self.bandcamp.is_enabled() {
+            bail!("bandcamp integration is not enabled in config");
+        }
+        let item = self
+            .bandcamp
+            .cached_items()
+            .into_iter()
+            .find(|it| it.item_key == item_key)
+            .ok_or_else(|| anyhow::anyhow!("bandcamp item '{item_key}' not found in collection cache"))?;
+
+        let dest_dir = self.bandcamp.library_dest_for(&item);
+        let dest_str = dest_dir.display().to_string();
+
+        self.db.log_event(
+            "info",
+            None,
+            &format!(
+                "bandcamp direct pull: downloading '{} - {}' -> {}",
+                item.band_name, item.album_title, dest_str
+            ),
+        );
+
+        let state = self.clone();
+        let dest_for_task = dest_dir.clone();
+        tokio::spawn(async move {
+            match state
+                .bandcamp
+                .download_album(&item.redownload_url, &dest_for_task)
+                .await
+            {
+                Ok(_) => {
+                    let artist = item.band_name.clone();
+                    let title = item.album_title.clone();
+                    let dir_for_tag = dest_for_task.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        tagger::fixup_album_tags(&dir_for_tag, &artist, &title)
+                    })
+                    .await;
+                    state.db.log_event(
+                        "info",
+                        None,
+                        &format!(
+                            "bandcamp direct pull complete: '{} - {}' saved to {}",
+                            item.band_name,
+                            item.album_title,
+                            dest_for_task.display()
+                        ),
+                    );
+                }
+                Err(e) => {
+                    state.db.log_event(
+                        "error",
+                        None,
+                        &format!(
+                            "bandcamp direct pull failed for '{} - {}': {e}",
+                            item.band_name, item.album_title
+                        ),
+                    );
+                }
+            }
+        });
+
+        Ok(dest_str)
+    }
 }
 
 pub async fn lidarr_sync_loop(state: AppState) {

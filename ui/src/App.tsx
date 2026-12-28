@@ -4,13 +4,14 @@ import { AlbumModal } from "./components/AlbumModal";
 import { Logo } from "./components/Logo";
 import type {
   AlbumRecord,
+  BandcampCollectionEntry,
   DenylistEntry,
   DownloadRecord,
   EventRecord,
   SystemStatusResponse,
 } from "./types";
 
-type Tab = "albums" | "downloads" | "denylist" | "events";
+type Tab = "albums" | "downloads" | "bandcamp" | "denylist" | "events";
 
 export function App() {
   const [tab, setTab] = useState<Tab>("albums");
@@ -19,6 +20,8 @@ export function App() {
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
   const [denylist, setDenylist] = useState<DenylistEntry[]>([]);
   const [events, setEvents] = useState<EventRecord[]>([]);
+  const [bandcampItems, setBandcampItems] = useState<BandcampCollectionEntry[]>([]);
+  const [bandcampQuery, setBandcampQuery] = useState("");
 
   const [statusFilter, setStatusFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -39,22 +42,24 @@ export function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [st, alb, dls, deny, ev] = await Promise.all([
+      const [st, alb, dls, deny, ev, bc] = await Promise.all([
         api.status(),
         api.albums(statusFilter, searchQuery),
         api.downloads(false),
         api.denylist(),
         api.events(),
+        api.bandcampCollection(bandcampQuery),
       ]);
       setStatus(st);
       setAlbums(alb.albums);
       setDownloads(dls.downloads);
       setDenylist(deny.denylist);
       setEvents(ev.events);
+      setBandcampItems(bc.items);
     } catch (e) {
       console.error("refresh error", e);
     }
-  }, [statusFilter, searchQuery]);
+  }, [statusFilter, searchQuery, bandcampQuery]);
 
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
@@ -303,6 +308,14 @@ export function App() {
         >
           downloads ({downloads.length})
         </button>
+        {status?.bandcamp?.enabled && (
+          <button
+            class={`tab ${tab === "bandcamp" ? "active" : ""}`}
+            onClick={() => setTab("bandcamp")}
+          >
+            bandcamp ({status.bandcamp.collection_count})
+          </button>
+        )}
         <button
           class={`tab ${tab === "denylist" ? "active" : ""}`}
           onClick={() => setTab("denylist")}
@@ -483,6 +496,87 @@ export function App() {
             )}
           </tbody>
         </table>
+      )}
+
+      {tab === "bandcamp" && (
+        <>
+          <div class="toolbar">
+            <input
+              placeholder="search your bandcamp collection..."
+              value={bandcampQuery}
+              onInput={(e) => setBandcampQuery((e.target as HTMLInputElement).value)}
+            />
+            <span class="muted mono">
+              direct pull saves lossless FLAC straight to /media/music (bypasses Lidarr)
+            </span>
+          </div>
+
+          <table>
+            <thead>
+              <tr>
+                <th>artist / album</th>
+                <th>tracks</th>
+                <th>library</th>
+                <th>action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {bandcampItems.length === 0 ? (
+                <tr>
+                  <td colSpan={4} class="muted">
+                    no bandcamp albums match
+                  </td>
+                </tr>
+              ) : (
+                bandcampItems.map((it) => (
+                  <tr key={it.item_key}>
+                    <td>
+                      <div>
+                        <strong>{it.band_name}</strong> —{" "}
+                        {it.item_url ? (
+                          <a
+                            href={it.item_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ color: "var(--text)" }}
+                          >
+                            {it.album_title}
+                          </a>
+                        ) : (
+                          it.album_title
+                        )}
+                      </div>
+                      <div class="mono muted">{it.library_path}</div>
+                    </td>
+                    <td class="mono">{it.num_tracks ?? "—"}</td>
+                    <td>
+                      {it.in_library ? (
+                        <span class="badge imported">in library</span>
+                      ) : (
+                        <span class="badge backoff">not pulled</span>
+                      )}
+                    </td>
+                    <td>
+                      <button
+                        class={it.in_library ? "" : "primary"}
+                        onClick={async () => {
+                          try {
+                            const res = await api.pullBandcampDirect(it.item_key);
+                            showToast(`pulling to ${res.destination}`);
+                          } catch (e) {
+                            showToast(`pull failed: ${e}`);
+                          }
+                        }}
+                      >
+                        {it.in_library ? "re-pull" : "pull to library"}
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </>
       )}
 
       {tab === "denylist" && (

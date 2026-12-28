@@ -19,6 +19,16 @@ export interface BandcampHealth {
   error: string | null;
 }
 
+export interface BandcampCollectionEntry {
+  item_key: string;
+  band_name: string;
+  album_title: string;
+  item_url: string | null;
+  num_tracks: number | null;
+  in_library: boolean;
+  library_path: string;
+}
+
 export interface TidalRateLimitStatus {
   circuit_open: boolean;
   circuit_open_until: string | null;

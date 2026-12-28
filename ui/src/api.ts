@@ -1,6 +1,7 @@
 import type {
   AlbumDetailResponse,
   AlbumRecord,
+  BandcampCollectionEntry,
   DenylistEntry,
   DownloadRecord,
   EventRecord,
@@ -29,6 +30,19 @@ export const api = {
   resetCircuit: () => req<{ ok: boolean }>("/api/circuit/reset", { method: "POST" }),
   triggerSync: () => req<{ ok: boolean }>("/api/sync", { method: "POST" }),
   triggerBandcampSync: () => req<{ ok: boolean }>("/api/bandcamp/sync", { method: "POST" }),
+  bandcampCollection: (q: string) => {
+    const params = new URLSearchParams();
+    if (q.trim()) params.set("q", q.trim());
+    params.set("limit", "200");
+    return req<{ items: BandcampCollectionEntry[] }>(
+      `/api/bandcamp/collection?${params.toString()}`
+    );
+  },
+  pullBandcampDirect: (item_key: string) =>
+    req<{ ok: boolean; destination: string }>("/api/bandcamp/pull", {
+      method: "POST",
+      body: JSON.stringify({ item_key }),
+    }),
   albums: (status: string, q: string) => {
     const params = new URLSearchParams();
     if (status && status !== "all") params.set("status", status);

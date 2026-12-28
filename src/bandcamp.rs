@@ -36,6 +36,17 @@ pub struct BandcampItem {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct BandcampCollectionEntry {
+    pub item_key: String,
+    pub band_name: String,
+    pub album_title: String,
+    pub item_url: Option<String>,
+    pub num_tracks: Option<u32>,
+    pub in_library: bool,
+    pub library_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct BandcampHealth {
     pub enabled: bool,
     pub cookie_present: bool,
@@ -135,6 +146,45 @@ impl BandcampClient {
 
     pub fn cached_items(&self) -> Vec<BandcampItem> {
         self.cache.lock().unwrap().items.clone()
+    }
+
+    pub fn library_dest_for(&self, item: &BandcampItem) -> PathBuf {
+        self.cfg
+            .music_dir
+            .join(sanitize_path_segment(&item.band_name))
+            .join(sanitize_path_segment(&item.album_title))
+    }
+
+    pub fn list_collection(
+        &self,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Vec<BandcampCollectionEntry> {
+        let q = query.map(|s| s.trim().to_lowercase()).unwrap_or_default();
+        let cache = self.cache.lock().unwrap();
+        cache
+            .items
+            .iter()
+            .filter(|it| {
+                q.is_empty()
+                    || it.band_name.to_lowercase().contains(&q)
+                    || it.album_title.to_lowercase().contains(&q)
+            })
+            .take(limit)
+            .map(|it| {
+                let dest = self.library_dest_for(it);
+                let in_library = dest.exists();
+                BandcampCollectionEntry {
+                    item_key: it.item_key.clone(),
+                    band_name: it.band_name.clone(),
+                    album_title: it.album_title.clone(),
+                    item_url: it.item_url.clone(),
+                    num_tracks: it.num_tracks,
+                    in_library,
+                    library_path: dest.display().to_string(),
+                }
+            })
+            .collect()
     }
 
     /// Refreshes the in-memory cache of purchased Bandcamp albums using the `identity` cookie.
@@ -397,6 +447,22 @@ fn extract_zip(zip_path: &Path, dest_dir: &Path) -> Result<()> {
         io::copy(&mut entry, &mut out_file)?;
     }
     Ok(())
+}
+
+pub fn sanitize_path_segment(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "Unknown".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 #[cfg(test)]

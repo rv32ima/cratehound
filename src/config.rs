@@ -350,6 +350,9 @@ pub struct BandcampConfig {
     pub identity_cookie_file: Option<PathBuf>,
     #[serde(default = "default_bandcamp_download_dir")]
     pub download_dir: PathBuf,
+    /// Root music library directory for direct (non-Lidarr) Bandcamp pulls.
+    #[serde(default = "default_bandcamp_music_dir")]
+    pub music_dir: PathBuf,
     /// Preferred download format: flac, wav, alac, mp3-320.
     #[serde(default = "default_bandcamp_format")]
     pub format: String,
@@ -366,6 +369,7 @@ impl Default for BandcampConfig {
             identity_cookie: None,
             identity_cookie_file: None,
             download_dir: default_bandcamp_download_dir(),
+            music_dir: default_bandcamp_music_dir(),
             format: default_bandcamp_format(),
             sync_interval_secs: default_bandcamp_sync_interval_secs(),
             min_match_score: default_tidal_min_match_score(),
@@ -375,6 +379,9 @@ impl Default for BandcampConfig {
 
 fn default_bandcamp_download_dir() -> PathBuf {
     PathBuf::from("/media/downloads/bandcamp")
+}
+fn default_bandcamp_music_dir() -> PathBuf {
+    PathBuf::from("/media/music")
 }
 fn default_bandcamp_format() -> String {
     "flac".to_string()

@@ -21,6 +21,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/circuit/reset", post(api_circuit_reset))
         .route("/api/sync", post(api_sync))
         .route("/api/bandcamp/sync", post(api_bandcamp_sync))
+        .route("/api/bandcamp/collection", get(api_bandcamp_collection))
+        .route("/api/bandcamp/pull", post(api_bandcamp_pull))
         .route("/api/albums", get(api_list_albums))
         .route("/api/albums/{id}", get(api_get_album))
         .route("/api/albums/{id}/search", post(api_queue_album_search))
@@ -187,6 +189,36 @@ async fn api_sync(State(state): State<AppState>) -> impl IntoResponse {
 async fn api_bandcamp_sync(State(state): State<AppState>) -> impl IntoResponse {
     state.bandcamp_sync_notify.notify_one();
     Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct BandcampQuery {
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn api_bandcamp_collection(
+    State(state): State<AppState>,
+    Query(q): Query<BandcampQuery>,
+) -> impl IntoResponse {
+    let limit = q.limit.unwrap_or(200).clamp(1, 500);
+    let items = state.bandcamp.list_collection(q.q.as_deref(), limit);
+    Json(serde_json::json!({ "items": items }))
+}
+
+#[derive(Deserialize)]
+struct BandcampPullBody {
+    item_key: String,
+}
+
+async fn api_bandcamp_pull(
+    State(state): State<AppState>,
+    Json(body): Json<BandcampPullBody>,
+) -> impl IntoResponse {
+    match state.pull_bandcamp_direct(body.item_key.trim()).await {
+        Ok(dest) => Json(serde_json::json!({ "ok": true, "destination": dest })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
 }
 
 #[derive(Deserialize)]
