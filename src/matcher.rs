@@ -333,26 +333,25 @@ pub fn score_tidal_results(
                 .tags
                 .iter()
                 .any(|t| t.eq_ignore_ascii_case("DOLBY_ATMOS"));
-        let has_lossless_tag = item.media_metadata.tags.iter().any(|t| {
-            t.eq_ignore_ascii_case("LOSSLESS") || t.eq_ignore_ascii_case("HIRES_LOSSLESS")
-        });
         let has_stereo_mode = item
             .audio_modes
             .iter()
             .any(|m| m.eq_ignore_ascii_case("STEREO"));
 
-        let is_atmos_only = has_atmos && !has_lossless_tag
-            || (!item.audio_modes.is_empty() && !has_stereo_mode);
+        // Tidal lists Dolby Atmos mixes as separate album IDs; tiddl skips Atmos tracks
+        // when --dolby-atmos is none, so reject any Atmos-tagged album entry.
+        let is_atmos_or_non_stereo =
+            has_atmos || (!item.audio_modes.is_empty() && !has_stereo_mode);
 
         let format_score = match item.audio_quality.as_deref() {
             Some("HI_RES_LOSSLESS") | Some("HI_RES") => 40.0,
             Some("LOSSLESS") => 38.0,
             _ => 25.0,
-        } - if has_atmos { 15.0 } else { 0.0 };
+        };
         let track_match_score = combined_sim * 35.0;
         let total = (format_score + track_match_score + track_count_score + 10.0).max(0.0);
 
-        let rejected_reason = if is_atmos_only {
+        let rejected_reason = if is_atmos_or_non_stereo {
             Some(format!(
                 "dolby atmos / non-stereo edition (modes: {:?}, tags: {:?})",
                 item.audio_modes, item.media_metadata.tags
@@ -386,8 +385,13 @@ pub fn score_tidal_results(
                 total,
             },
             format_summary: format!(
-                "{} ({})",
+                "{} [{}] ({})",
                 item.audio_quality.as_deref().unwrap_or("TIDAL"),
+                if !item.media_metadata.tags.is_empty() {
+                    item.media_metadata.tags.join(",")
+                } else {
+                    item.audio_modes.join(",")
+                },
                 quality.to_uppercase()
             ),
             track_match_ratio: combined_sim,
