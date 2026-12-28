@@ -33,7 +33,7 @@ in
     };
 
     dataDir = lib.mkOption {
-      type = lib.types.path;
+      type = lib.types.str;
       default = "/var/lib/cratehound";
       description = "State directory for SQLite index and tiddl auth.";
     };
