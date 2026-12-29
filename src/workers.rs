@@ -809,6 +809,17 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                     state.cfg.bandcamp.min_match_score,
                     &state.cfg.bandcamp.format,
                 );
+                for c in &mut scored {
+                    if c.rejected_reason.is_none()
+                        && let Some(ext) = c.external_id.as_deref()
+                        && state
+                            .db
+                            .has_attempted_external_id(album.lidarr_album_id, "bandcamp", ext)
+                            .unwrap_or(false)
+                    {
+                        c.rejected_reason = Some("already attempted for this album".to_string());
+                    }
+                }
                 let best_idx = scored.iter().position(|c| c.rejected_reason.is_none());
                 if let Some(i) = best_idx {
                     scored[i].selected = true;
@@ -875,6 +886,18 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                             state.cfg.tidal.min_match_score,
                             &state.cfg.tidal.quality,
                         );
+                        for c in &mut scored {
+                            if c.rejected_reason.is_none()
+                                && let Some(ext) = c.external_id.as_deref()
+                                && state
+                                    .db
+                                    .has_attempted_external_id(album.lidarr_album_id, "tidal", ext)
+                                    .unwrap_or(false)
+                            {
+                                c.rejected_reason =
+                                    Some("already attempted for this album".to_string());
+                            }
+                        }
                         let best_idx = scored.iter().position(|c| c.rejected_reason.is_none());
                         if let Some(i) = best_idx {
                             scored[i].selected = true;
@@ -1407,25 +1430,30 @@ pub async fn import_monitor_loop(state: AppState) {
                                         || lower.contains("imported "))
                             })
                             .unwrap_or(false);
-                        let imported_ok = if msg_says_imported {
-                            true
-                        } else if dl.lidarr_album_id == 0 {
+                        let imported_ok = if dl.lidarr_album_id == 0 {
                             // For manual Bandcamp -> Lidarr pulls not tracked in `albums`,
-                            // check whether Lidarr moved the audio files out of the staging dir.
-                            dl.import_path
-                                .as_deref()
-                                .map(|p| {
-                                    std::fs::read_dir(p)
-                                        .map(|mut rd| rd.next().is_none())
-                                        .unwrap_or(true)
-                                })
-                                .unwrap_or(false)
+                            // trust Lidarr's import message or an emptied staging directory.
+                            msg_says_imported
+                                || dl
+                                    .import_path
+                                    .as_deref()
+                                    .map(|p| {
+                                        std::fs::read_dir(p)
+                                            .map(|mut rd| rd.next().is_none())
+                                            .unwrap_or(true)
+                                    })
+                                    .unwrap_or(false)
                         } else {
+                            // For tracked Lidarr albums, always verify the TARGET album itself
+                            // actually received tracks — Lidarr's "Manually imported N files"
+                            // can mean files were imported into a DIFFERENT album (e.g. EP2 vs EP1).
                             match state.lidarr.get_album(dl.lidarr_album_id).await {
                                 Ok(alb) => alb
                                     .statistics
-                                    .and_then(|s| s.percent_of_tracks)
-                                    .map(|p| p >= 50.0)
+                                    .map(|s| {
+                                        s.percent_of_tracks.unwrap_or(0.0) >= 50.0
+                                            || s.track_file_count.unwrap_or(0) > 0
+                                    })
                                     .unwrap_or(false),
                                 Err(_) => false,
                             }

@@ -347,6 +347,8 @@ pub fn score_tidal_results(
                 "non-stereo only edition (modes: {:?})",
                 item.audio_modes
             ))
+        } else if let Some(msg) = title_qualifier_mismatch(&norm_title, &item_title) {
+            Some(msg)
         } else if let Some(msg) = track_count_mismatch(album.track_count, item.number_of_tracks as i64) {
             Some(msg)
         } else if combined_sim < min_match_score {
@@ -406,6 +408,38 @@ pub fn score_tidal_results(
             .then_with(|| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal))
     });
     out
+}
+
+/// Rejects obvious numbered-title or remix mismatches that high Levenshtein similarity
+/// misses (e.g. "EP1" vs "EP2", or wanting "crush (Syzy Remix)" and matching original "crush").
+fn title_qualifier_mismatch(wanted_norm: &str, cand_norm: &str) -> Option<String> {
+    let extract_nums = |s: &str| -> Vec<String> {
+        let mut nums = Vec::new();
+        let mut cur = String::new();
+        for ch in s.chars() {
+            if ch.is_ascii_digit() {
+                cur.push(ch);
+            } else if !cur.is_empty() {
+                nums.push(std::mem::take(&mut cur));
+            }
+        }
+        if !cur.is_empty() {
+            nums.push(cur);
+        }
+        nums
+    };
+    let w_nums = extract_nums(wanted_norm);
+    let c_nums = extract_nums(cand_norm);
+    if !w_nums.is_empty() && !c_nums.is_empty() && w_nums != c_nums {
+        return Some(format!(
+            "title number mismatch: wanted {:?}, candidate {:?}",
+            w_nums, c_nums
+        ));
+    }
+    if wanted_norm.contains("remix") && !cand_norm.contains("remix") {
+        return Some("wanted remix edition, candidate is not a remix".to_string());
+    }
+    None
 }
 
 /// Rejects obvious single-vs-album mismatches (e.g. matching a 13-track LP to a 2-track single
@@ -473,6 +507,8 @@ pub fn score_bandcamp_items(
 
         let rejected_reason = if item.is_preorder {
             Some("bandcamp preorder (not yet released)".to_string())
+        } else if let Some(msg) = title_qualifier_mismatch(&norm_title, &item_title) {
+            Some(msg)
         } else if let Some(msg) = track_count_mismatch(album.track_count, cand_tracks) {
             Some(msg)
         } else if combined_sim < min_match_score {

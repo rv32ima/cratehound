@@ -627,6 +627,29 @@ impl Database {
         Ok(count > 0)
     }
 
+    /// Returns true if we have already attempted a download of this exact
+    /// `(source, external_id)` for this `lidarr_album_id`, preventing infinite
+    /// re-download loops when a mismatched release imports into the wrong album.
+    pub fn has_attempted_external_id(
+        &self,
+        lidarr_album_id: i64,
+        source: &str,
+        external_id: &str,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row(
+            r#"
+            SELECT COUNT(*) FROM downloads
+            WHERE lidarr_album_id = ?1
+              AND source = ?2
+              AND (external_id = ?3 OR directory = ?3)
+            "#,
+            params![lidarr_album_id, source, external_id],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     pub fn mark_album_searched(&self, lidarr_album_id: i64) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
