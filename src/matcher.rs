@@ -347,6 +347,8 @@ pub fn score_tidal_results(
                 "non-stereo only edition (modes: {:?})",
                 item.audio_modes
             ))
+        } else if let Some(msg) = track_count_mismatch(album.track_count, item.number_of_tracks as i64) {
+            Some(msg)
         } else if combined_sim < min_match_score {
             Some(format!(
                 "artist/title match {:.0}% < min {:.0}%",
@@ -406,6 +408,25 @@ pub fn score_tidal_results(
     out
 }
 
+/// Rejects obvious single-vs-album mismatches (e.g. matching a 13-track LP to a 2-track single
+/// that shares the same title, or vice versa).
+fn track_count_mismatch(expected: i64, got: i64) -> Option<String> {
+    if expected <= 0 || got <= 0 {
+        return None;
+    }
+    if expected <= 3 && got >= expected * 2 + 2 {
+        return Some(format!(
+            "track count mismatch: wanted {expected}-track single, candidate has {got} tracks"
+        ));
+    }
+    if expected >= 5 && got <= 2 {
+        return Some(format!(
+            "track count mismatch: wanted {expected}-track album, candidate has {got} tracks"
+        ));
+    }
+    None
+}
+
 /// Score purchased Bandcamp collection items against a wanted Lidarr album.
 pub fn score_bandcamp_items(
     album: &AlbumRecord,
@@ -431,13 +452,29 @@ pub fn score_bandcamp_items(
             continue;
         }
 
+        let cand_tracks = item.num_tracks.unwrap_or(0) as i64;
         let format_score = 40.0;
         let track_match_score = combined_sim * 35.0;
-        let track_count_score = 15.0;
+        let track_count_score = if album.track_count > 0 && cand_tracks > 0 {
+            let diff = (cand_tracks - album.track_count).abs();
+            if diff == 0 {
+                15.0
+            } else if diff == 1 {
+                10.0
+            } else if diff <= 2 {
+                5.0
+            } else {
+                0.0
+            }
+        } else {
+            15.0
+        };
         let total = format_score + track_match_score + track_count_score + 10.0;
 
         let rejected_reason = if item.is_preorder {
             Some("bandcamp preorder (not yet released)".to_string())
+        } else if let Some(msg) = track_count_mismatch(album.track_count, cand_tracks) {
+            Some(msg)
         } else if combined_sim < min_match_score {
             Some(format!(
                 "artist/title match {:.0}% < min {:.0}%",
