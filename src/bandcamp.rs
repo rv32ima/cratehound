@@ -81,6 +81,7 @@ struct RawCollectionItem {
     album_title: Option<String>,
     item_url: Option<String>,
     num_streamable_tracks: Option<u32>,
+    token: Option<String>,
 }
 
 impl BandcampClient {
@@ -239,9 +240,10 @@ impl BandcampClient {
         };
 
         let mut all_items = Vec::new();
+        let mut seen_keys = HashSet::new();
         let mut older_than_token = format!("{}:0:a::", Utc::now().timestamp() + 86_400);
 
-        for _ in 0..50 {
+        for _ in 0..200 {
             let payload = serde_json::json!({
                 "fan_id": fan_id,
                 "older_than_token": older_than_token,
@@ -261,6 +263,12 @@ impl BandcampClient {
                 bail!(msg);
             }
             let page: CollectionItemsResp = resp.json().await?;
+            let page_empty = page.items.is_empty();
+            // Bandcamp's top-level `last_token` can lag behind the actual end of the page
+            // (it sometimes points to item #20 even when `count: 100` returns 100 items),
+            // causing 80-item overlaps on every page. Prefer the last item's own token and
+            // deduplicate by `item_key` as a belt-and-suspenders guard.
+            let last_item_token = page.items.iter().rev().find_map(|i| i.token.clone());
             for raw in page.items {
                 let Some(st) = raw.sale_item_type else {
                     continue;
@@ -269,6 +277,9 @@ impl BandcampClient {
                     continue;
                 };
                 let key = format!("{st}{sid}");
+                if !seen_keys.insert(key.clone()) {
+                    continue;
+                }
                 let Some(redownload_url) = page.redownload_urls.get(&key).cloned() else {
                     continue;
                 };
@@ -287,12 +298,15 @@ impl BandcampClient {
                 });
             }
 
-            if !page.more_available {
+            if !page.more_available || page_empty {
                 break;
             }
-            let Some(next_token) = page.last_token else {
+            let Some(next_token) = last_item_token.or(page.last_token) else {
                 break;
             };
+            if next_token == older_than_token {
+                break;
+            }
             older_than_token = next_token;
         }
 
