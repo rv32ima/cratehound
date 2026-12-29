@@ -34,6 +34,7 @@ pub struct BandcampItem {
     pub item_url: Option<String>,
     pub redownload_url: String,
     pub num_tracks: Option<u32>,
+    pub is_preorder: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -43,6 +44,7 @@ pub struct BandcampCollectionEntry {
     pub album_title: String,
     pub item_url: Option<String>,
     pub num_tracks: Option<u32>,
+    pub is_preorder: bool,
     pub in_library: bool,
     pub library_path: String,
 }
@@ -81,6 +83,7 @@ struct RawCollectionItem {
     album_title: Option<String>,
     item_url: Option<String>,
     num_streamable_tracks: Option<u32>,
+    is_preorder: Option<bool>,
     token: Option<String>,
 }
 
@@ -199,6 +202,7 @@ impl BandcampClient {
                     album_title: it.album_title.clone(),
                     item_url: it.item_url.clone(),
                     num_tracks: it.num_tracks,
+                    is_preorder: it.is_preorder,
                     in_library,
                     library_path: dest.display().to_string(),
                 }
@@ -296,6 +300,7 @@ impl BandcampClient {
                     item_url: raw.item_url,
                     redownload_url,
                     num_tracks: raw.num_streamable_tracks,
+                    is_preorder: raw.is_preorder.unwrap_or(false),
                 });
             }
 

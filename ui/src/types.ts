@@ -25,6 +25,7 @@ export interface BandcampCollectionEntry {
   album_title: string;
   item_url: string | null;
   num_tracks: number | null;
+  is_preorder: boolean;
   in_library: boolean;
   library_path: string;
 }

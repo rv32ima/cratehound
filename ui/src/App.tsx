@@ -577,11 +577,14 @@ export function App() {
                     </td>
                     <td class="mono">{it.num_tracks ?? "—"}</td>
                     <td>
-                      {it.in_library ? (
-                        <span class="badge imported">in library</span>
-                      ) : (
-                        <span class="badge backoff">not pulled</span>
-                      )}
+                      <div class="actions">
+                        {it.is_preorder && <span class="badge searching">preorder</span>}
+                        {it.in_library ? (
+                          <span class="badge imported">in library</span>
+                        ) : (
+                          <span class="badge backoff">not pulled</span>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <div class="actions">

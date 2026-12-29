@@ -436,7 +436,9 @@ pub fn score_bandcamp_items(
         let track_count_score = 15.0;
         let total = format_score + track_match_score + track_count_score + 10.0;
 
-        let rejected_reason = if combined_sim < min_match_score {
+        let rejected_reason = if item.is_preorder {
+            Some("bandcamp preorder (not yet released)".to_string())
+        } else if combined_sim < min_match_score {
             Some(format!(
                 "artist/title match {:.0}% < min {:.0}%",
                 combined_sim * 100.0,
