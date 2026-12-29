@@ -77,6 +77,13 @@ impl AppState {
                 }
             };
 
+            let has_files_in_lidarr = album
+                .statistics
+                .as_ref()
+                .and_then(|s| s.track_file_count)
+                .map(|c| c > 0)
+                .unwrap_or(false);
+
             self.db.upsert_wanted_album(
                 album.id,
                 album.artist_id,
@@ -84,6 +91,7 @@ impl AppState {
                 &album.title,
                 album.release_date.as_deref(),
                 &tracks,
+                has_files_in_lidarr,
             )?;
         }
 

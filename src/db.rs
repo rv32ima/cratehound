@@ -357,6 +357,7 @@ impl Database {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_wanted_album(
         &self,
         lidarr_album_id: i64,
@@ -365,10 +366,12 @@ impl Database {
         album_title: &str,
         release_date: Option<&str>,
         tracks: &[TrackInfo],
+        has_files_in_lidarr: bool,
     ) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let tracks_json = serde_json::to_string(tracks)?;
         let track_count = tracks.len() as i64;
+        let has_files_int: i64 = if has_files_in_lidarr { 1 } else { 0 };
         let conn = self.conn.lock().unwrap();
         conn.execute(
             r#"
@@ -383,7 +386,7 @@ impl Database {
                 release_date = excluded.release_date,
                 track_count = CASE WHEN excluded.track_count > 0 THEN excluded.track_count ELSE albums.track_count END,
                 tracks_json = CASE WHEN excluded.track_count > 0 THEN excluded.tracks_json ELSE albums.tracks_json END,
-                status = CASE WHEN albums.status = 'imported' THEN 'wanted' ELSE albums.status END,
+                status = CASE WHEN albums.status = 'imported' AND ?9 = 0 THEN 'wanted' ELSE albums.status END,
                 updated_at = excluded.updated_at
             "#,
             params![
@@ -394,7 +397,8 @@ impl Database {
                 release_date,
                 track_count,
                 tracks_json,
-                now
+                now,
+                has_files_int
             ],
         )?;
         Ok(())
