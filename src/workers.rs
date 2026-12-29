@@ -5,6 +5,7 @@ use crate::lidarr::LidarrClient;
 use crate::matcher::{
     build_search_query, score_bandcamp_items, score_slskd_responses, score_tidal_results,
 };
+use crate::metrics::Metrics;
 use crate::notify::{AlertSeverity, DiscordNotifier};
 use crate::rate_limit::SearchRateLimiter;
 use crate::slskd::SlskdClient;
@@ -30,6 +31,7 @@ pub struct AppState {
     pub bandcamp: BandcampClient,
     pub limiter: SearchRateLimiter,
     pub notifier: DiscordNotifier,
+    pub metrics: Arc<Metrics>,
     pub sync_notify: Arc<Notify>,
     pub bandcamp_sync_notify: Arc<Notify>,
 }
@@ -263,6 +265,7 @@ impl AppState {
                     let msg = format!("tiddl download failed: {e}");
                     let is_429 = msg.contains("429") || msg.to_lowercase().contains("too many requests");
                     if state.limiter.record_tidal_failure(is_429) {
+                        state.metrics.inc_circuit_trip("tidal");
                         state.db.log_event(
                             "error",
                             Some(album_id),
@@ -698,11 +701,15 @@ impl AppState {
 
 pub async fn lidarr_sync_loop(state: AppState) {
     loop {
-        if let Err(e) = state.sync_lidarr_once().await {
-            error!(error = %e, "lidarr sync error");
-            state
-                .db
-                .log_event("error", None, &format!("lidarr sync failed: {e}"));
+        match state.sync_lidarr_once().await {
+            Ok(_) => state.metrics.record_sync("lidarr", true),
+            Err(e) => {
+                state.metrics.record_sync("lidarr", false);
+                error!(error = %e, "lidarr sync error");
+                state
+                    .db
+                    .log_event("error", None, &format!("lidarr sync failed: {e}"));
+            }
         }
         let interval = Duration::from_secs(state.cfg.lidarr.sync_interval_secs.max(30));
         tokio::select! {
@@ -719,6 +726,7 @@ pub async fn bandcamp_sync_loop(state: AppState) {
     loop {
         match state.bandcamp.sync_collection().await {
             Ok(count) => {
+                state.metrics.record_sync("bandcamp", true);
                 state.db.log_event(
                     "info",
                     None,
@@ -726,6 +734,7 @@ pub async fn bandcamp_sync_loop(state: AppState) {
                 );
             }
             Err(e) => {
+                state.metrics.record_sync("bandcamp", false);
                 let msg = format!("bandcamp collection sync failed: {e}");
                 error!(error = %e, "bandcamp sync error");
                 state.db.log_event("warn", None, &msg);
@@ -954,6 +963,7 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                             );
                         }
                         if state.limiter.record_tidal_failure(is_429) {
+                            state.metrics.inc_circuit_trip("tidal");
                             state.db.log_event(
                                 "error",
                                 Some(album.lidarr_album_id),
@@ -986,8 +996,11 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                 };
                 // Check Soulseek server connection BEFORE consuming a rate-limit slot.
                 match slskd.is_connected_and_logged_in().await {
-                    Ok(true) => {}
+                    Ok(true) => {
+                        state.metrics.set_slskd_connected(true);
+                    }
                     Ok(false) => {
+                        state.metrics.set_slskd_connected(false);
                         warn!("slskd is not connected/logged into soulseek; deferring album");
                         state.notifier.notify(
                             "slskd_disconnected",
@@ -1003,6 +1016,7 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                         return Ok(());
                     }
                     Err(e) => {
+                        state.metrics.set_slskd_connected(false);
                         warn!(error = %e, "failed to check slskd state");
                         state.notifier.notify(
                             "slskd_unreachable",
@@ -1054,6 +1068,7 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                             .record_search_finish(search_id, 0, 0, "error", Some(&msg));
                         let tripped = state.limiter.record_slskd_failure();
                         if tripped {
+                            state.metrics.inc_circuit_trip("slskd");
                             state.db.log_event(
                                 "error",
                                 Some(album.lidarr_album_id),
@@ -1107,7 +1122,9 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                         let _ = state
                             .db
                             .record_search_finish(search_id, 0, 0, "error", Some(&msg));
-                        state.limiter.record_slskd_failure();
+                        if state.limiter.record_slskd_failure() {
+                            state.metrics.inc_circuit_trip("slskd");
+                        }
                         if state.cfg.slskd.delete_searches {
                             let _ = slskd.delete_search(&ext_search_id).await;
                         }
@@ -1282,43 +1299,51 @@ pub async fn download_monitor_loop(state: AppState) {
                     })
                     .await;
 
-                    if let Ok(Ok(rep)) = report
-                        && rep.suspected_transcode
-                    {
-                        match state.cfg.transcode_check.action {
-                            TranscodeAction::Reject => {
-                                let _ = state.db.finish_download(dl.id, "failed", Some(&rep.summary));
-                                let _ = state.db.add_denylist(
-                                    "directory",
-                                    &dl.username,
-                                    Some(&dl.directory),
-                                    &rep.summary,
-                                );
-                                let _ = state.db.set_album_status(
-                                    dl.lidarr_album_id,
-                                    "wanted",
-                                    Some(&rep.summary),
-                                );
-                                state.db.log_event(
-                                    "warn",
-                                    Some(dl.lidarr_album_id),
-                                    &format!(
-                                        "rejected {} ({}): {} — denylisted & requeued",
-                                        dl.username, dl.directory, rep.summary
-                                    ),
-                                );
-                                continue;
+                    match report {
+                        Ok(Ok(rep)) if rep.suspected_transcode => {
+                            match state.cfg.transcode_check.action {
+                                TranscodeAction::Reject => {
+                                    state.metrics.inc_transcode_check("reject");
+                                    let _ = state.db.finish_download(dl.id, "failed", Some(&rep.summary));
+                                    let _ = state.db.add_denylist(
+                                        "directory",
+                                        &dl.username,
+                                        Some(&dl.directory),
+                                        &rep.summary,
+                                    );
+                                    let _ = state.db.set_album_status(
+                                        dl.lidarr_album_id,
+                                        "wanted",
+                                        Some(&rep.summary),
+                                    );
+                                    state.db.log_event(
+                                        "warn",
+                                        Some(dl.lidarr_album_id),
+                                        &format!(
+                                            "rejected {} ({}): {} — denylisted & requeued",
+                                            dl.username, dl.directory, rep.summary
+                                        ),
+                                    );
+                                    continue;
+                                }
+                                TranscodeAction::Warn => {
+                                    state.metrics.inc_transcode_check("warn");
+                                    state.db.log_event(
+                                        "warn",
+                                        Some(dl.lidarr_album_id),
+                                        &format!(
+                                            "warning for {} ({}): {} (continuing import)",
+                                            dl.username, dl.directory, rep.summary
+                                        ),
+                                    );
+                                }
                             }
-                            TranscodeAction::Warn => {
-                                state.db.log_event(
-                                    "warn",
-                                    Some(dl.lidarr_album_id),
-                                    &format!(
-                                        "warning for {} ({}): {} (continuing import)",
-                                        dl.username, dl.directory, rep.summary
-                                    ),
-                                );
-                            }
+                        }
+                        Ok(Ok(_)) => {
+                            state.metrics.inc_transcode_check("pass");
+                        }
+                        _ => {
+                            state.metrics.inc_transcode_check("error");
                         }
                     }
                 }
@@ -1529,6 +1554,7 @@ pub async fn import_monitor_loop(state: AppState) {
                                                 .trigger_manual_import(aid, albid, &mi.items)
                                                 .await
                                         {
+                                            state.metrics.inc_manual_import_retry();
                                             let _ = state
                                                 .db
                                                 .set_download_manual_importing(dl.id, path, mi_cmd.id);

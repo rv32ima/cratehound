@@ -27,6 +27,7 @@ struct LimiterState {
 pub struct TidalRateLimitStatus {
     pub circuit_open: bool,
     pub circuit_open_until: Option<String>,
+    pub consecutive_failures: u32,
     pub downloads_last_hour: u32,
     pub max_downloads_per_hour: u32,
     pub downloads_last_day: u32,
@@ -253,6 +254,7 @@ impl SearchRateLimiter {
             tidal: TidalRateLimitStatus {
                 circuit_open: tidal_circuit_open,
                 circuit_open_until: st.tidal_circuit_open_until.map(|t| t.to_rfc3339()),
+                consecutive_failures: st.tidal_consecutive_failures,
                 downloads_last_hour: tidal_hr,
                 max_downloads_per_hour: self.tidal_cfg.max_downloads_per_hour,
                 downloads_last_day: tidal_day,

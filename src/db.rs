@@ -151,6 +151,15 @@ pub struct StatusCounts {
     pub total: i64,
 }
 
+#[derive(Debug, Clone)]
+pub struct DbMetricsSnapshot {
+    pub albums: StatusCounts,
+    pub searches_by_source_outcome: Vec<(String, String, i64)>,
+    pub downloads_by_source_status: Vec<(String, String, i64)>,
+    pub bytes_transferred_by_source: Vec<(String, i64)>,
+    pub denylist_by_kind: Vec<(String, i64)>,
+}
+
 pub struct NewCandidate {
     pub lidarr_album_id: i64,
     pub search_id: i64,
@@ -1180,6 +1189,94 @@ impl Database {
             params![now],
         )?;
         Ok(n)
+    }
+
+    pub fn metrics_snapshot(&self) -> Result<DbMetricsSnapshot> {
+        let conn = self.conn.lock().unwrap();
+
+        let mut albums = StatusCounts {
+            wanted: 0,
+            searching: 0,
+            downloading: 0,
+            importing: 0,
+            imported: 0,
+            backoff: 0,
+            ignored: 0,
+            failed: 0,
+            total: 0,
+        };
+        {
+            let mut stmt = conn.prepare("SELECT status, COUNT(*) FROM albums GROUP BY status")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows.flatten() {
+                albums.total += row.1;
+                match row.0.as_str() {
+                    "wanted" => albums.wanted = row.1,
+                    "searching" => albums.searching = row.1,
+                    "downloading" => albums.downloading = row.1,
+                    "importing" => albums.importing = row.1,
+                    "imported" => albums.imported = row.1,
+                    "backoff" => albums.backoff = row.1,
+                    "ignored" => albums.ignored = row.1,
+                    "failed" => albums.failed = row.1,
+                    _ => {}
+                }
+            }
+        }
+
+        let searches_by_source_outcome = {
+            let mut stmt = conn.prepare(
+                "SELECT source, outcome, COUNT(*) FROM search_history GROUP BY source, outcome ORDER BY source, outcome",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+
+        let downloads_by_source_status = {
+            let mut stmt = conn.prepare(
+                "SELECT source, status, COUNT(*) FROM downloads GROUP BY source, status ORDER BY source, status",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+
+        let bytes_transferred_by_source = {
+            let mut stmt = conn.prepare(
+                "SELECT source, COALESCE(SUM(bytes_transferred), 0) FROM downloads GROUP BY source ORDER BY source",
+            )?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+
+        let denylist_by_kind = {
+            let mut stmt =
+                conn.prepare("SELECT kind, COUNT(*) FROM denylist GROUP BY kind ORDER BY kind")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+
+        Ok(DbMetricsSnapshot {
+            albums,
+            searches_by_source_outcome,
+            downloads_by_source_status,
+            bytes_transferred_by_source,
+            denylist_by_kind,
+        })
     }
 }
 

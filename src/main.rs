@@ -3,6 +3,7 @@ mod config;
 mod db;
 mod lidarr;
 mod matcher;
+mod metrics;
 mod notify;
 mod rate_limit;
 mod slskd;
@@ -74,6 +75,7 @@ async fn main() -> Result<()> {
     let bandcamp = bandcamp::BandcampClient::new(cfg.bandcamp.clone())?;
     let limiter = SearchRateLimiter::new(cfg.rate_limit.clone(), cfg.tidal.clone(), db.clone());
     let notifier = notify::DiscordNotifier::new(&cfg.notifications, cfg.discord_webhook_url()?);
+    let metrics = Arc::new(metrics::Metrics::new());
 
     let state = AppState {
         cfg: cfg.clone(),
@@ -84,6 +86,7 @@ async fn main() -> Result<()> {
         bandcamp,
         limiter,
         notifier,
+        metrics,
         sync_notify: Arc::new(Notify::new()),
         bandcamp_sync_notify: Arc::new(Notify::new()),
     };

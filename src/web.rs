@@ -1,8 +1,11 @@
+use crate::metrics::PROMETHEUS_CONTENT_TYPE;
 use crate::workers::AppState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::StatusCode;
-use axum::response::{Html, IntoResponse, Json};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{delete, get, post};
 use axum::Router;
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,7 @@ const INDEX_HTML: &str = include_str!("../ui/dist/index.html");
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/metrics", get(api_metrics))
         .route("/api/ws", get(api_ws))
         .route("/api/status", get(api_status))
         .route("/api/pause", post(api_pause))
@@ -36,8 +40,30 @@ pub fn router(state: AppState) -> Router {
         .route("/api/denylist/{id}", delete(api_delete_denylist))
         .route("/api/events", get(api_list_events))
         .route("/api/notifications/test", post(api_test_notification))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            track_http_metrics,
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+async fn track_http_metrics(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method().as_str().to_string();
+    let resp = next.run(req).await;
+    state
+        .metrics
+        .record_http_request(&method, resp.status().as_u16());
+    resp
+}
+
+async fn api_metrics(State(state): State<AppState>) -> impl IntoResponse {
+    let body = state.metrics.render(&state);
+    (StatusCode::OK, [(CONTENT_TYPE, PROMETHEUS_CONTENT_TYPE)], body)
 }
 
 async fn index() -> Html<&'static str> {
@@ -114,16 +140,20 @@ async fn api_status(State(state): State<AppState>) -> impl IntoResponse {
                     .as_ref()
                     .map(|s| s.is_connected.unwrap_or(false) && s.is_logged_in.unwrap_or(false))
                     .unwrap_or(false);
+                state.metrics.set_slskd_connected(ok);
                 let detail = srv.and_then(|s| s.state).or_else(|| app.version.and_then(|v| v.current));
                 ServiceHealth {
                     connected: ok,
                     detail,
                 }
             }
-            Err(e) => ServiceHealth {
-                connected: false,
-                detail: Some(e.to_string()),
-            },
+            Err(e) => {
+                state.metrics.set_slskd_connected(false);
+                ServiceHealth {
+                    connected: false,
+                    detail: Some(e.to_string()),
+                }
+            }
         },
         None => ServiceHealth {
             connected: false,

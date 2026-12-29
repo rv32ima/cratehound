@@ -33,6 +33,7 @@ export interface BandcampCollectionEntry {
 export interface TidalRateLimitStatus {
   circuit_open: boolean;
   circuit_open_until: string | null;
+  consecutive_failures: number;
   downloads_last_hour: number;
   max_downloads_per_hour: number;
   downloads_last_day: number;

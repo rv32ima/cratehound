@@ -13,6 +13,7 @@ Rate-limit-safe Rust daemon + embedded Preact/Vite/TS web UI bridging **Lidarr**
 - **Tidal (`tiddl`) waterfall**: optionally searches Tidal first and downloads lossless FLAC via `tiddl` before ever touching Soulseek, keeping search volume low.
 - **Cached candidates**: inspect scored candidates and manually grab any peer/folder (or paste a Tidal album URL) from the web UI without burning another search.
 - **Async download & import tracking**: polls slskd transfers and Lidarr `DownloadedAlbumsScan` commands asynchronously; denylists stalled/failed directories automatically.
+- **Prometheus metrics**: exposes operational metrics (album states, search/download totals, rate-limit budgets, circuit breakers, sync status, transcode checks, HTTP requests) at `GET /metrics` in Prometheus text format.
 
 ## Development
 
