@@ -95,6 +95,16 @@ impl AppState {
                 &format!("lidarr sync: {imported} album(s) no longer missing (marked imported)"),
             );
         }
+        if self.bandcamp.is_enabled() {
+            match self.lidarr.get_owned_album_keys().await {
+                Ok(owned) => {
+                    self.bandcamp.set_lidarr_owned(owned);
+                }
+                Err(e) => {
+                    warn!(error = %e, "failed fetching owned lidarr albums for bandcamp status");
+                }
+            }
+        }
         info!(wanted = active_ids.len(), imported, "lidarr wanted sync complete");
         Ok(active_ids.len())
     }
@@ -488,14 +498,22 @@ impl AppState {
 
         let dest_dir = self.bandcamp.library_dest_for(&item);
         let dest_str = dest_dir.display().to_string();
+        let label = format!("{} - {}", item.band_name, item.album_title);
+        let dl_id = self.db.create_download(
+            0,
+            None,
+            "bandcamp",
+            "bandcamp",
+            &label,
+            Some(&item.redownload_url),
+            &[],
+            0,
+        )?;
 
         self.db.log_event(
             "info",
             None,
-            &format!(
-                "bandcamp direct pull: downloading '{} - {}' -> {}",
-                item.band_name, item.album_title, dest_str
-            ),
+            &format!("bandcamp direct pull: downloading '{label}' -> {dest_str}"),
         );
 
         let state = self.clone();
@@ -514,6 +532,7 @@ impl AppState {
                         tagger::fixup_album_tags(&dir_for_tag, &artist, &title)
                     })
                     .await;
+                    let _ = state.db.finish_download(dl_id, "imported", None);
                     state.db.log_event(
                         "info",
                         None,
@@ -526,13 +545,12 @@ impl AppState {
                     );
                 }
                 Err(e) => {
+                    let msg = format!("bandcamp direct pull failed: {e}");
+                    let _ = state.db.finish_download(dl_id, "failed", Some(&msg));
                     state.db.log_event(
                         "error",
                         None,
-                        &format!(
-                            "bandcamp direct pull failed for '{} - {}': {e}",
-                            item.band_name, item.album_title
-                        ),
+                        &format!("{} ({} - {})", msg, item.band_name, item.album_title),
                     );
                 }
             }
@@ -557,6 +575,7 @@ impl AppState {
                 anyhow::anyhow!("bandcamp item '{item_key}' not found in collection cache")
             })?;
 
+        let label = format!("{} - {}", item.band_name, item.album_title);
         let folder_name = format!(
             "{} - {}",
             crate::bandcamp::sanitize_path_segment(&item.band_name),
@@ -566,13 +585,21 @@ impl AppState {
         let staging_for_lidarr = self.cfg.lidarr_bandcamp_download_dir().join(&folder_name);
         let import_str = staging_for_lidarr.display().to_string();
 
+        let dl_id = self.db.create_download(
+            0,
+            None,
+            "bandcamp",
+            "bandcamp",
+            &label,
+            Some(&item.redownload_url),
+            &[],
+            0,
+        )?;
+
         self.db.log_event(
             "info",
             None,
-            &format!(
-                "bandcamp lidarr pull: downloading '{} - {}' -> {}",
-                item.band_name, item.album_title, import_str
-            ),
+            &format!("bandcamp lidarr pull: downloading '{label}' -> {import_str}"),
         );
 
         let state = self.clone();
@@ -628,6 +655,7 @@ impl AppState {
                     let path_str = staging_for_lidarr.display().to_string();
                     match state.lidarr.trigger_downloaded_albums_scan(&path_str).await {
                         Ok(cmd) => {
+                            let _ = state.db.set_download_importing(dl_id, &path_str, cmd.id);
                             state.db.log_event(
                                 "info",
                                 None,
@@ -638,25 +666,19 @@ impl AppState {
                             );
                         }
                         Err(e) => {
-                            state.db.log_event(
-                                "error",
-                                None,
-                                &format!(
-                                    "bandcamp lidarr scan trigger failed for '{} - {}': {e}",
-                                    item.band_name, item.album_title
-                                ),
-                            );
+                            let msg = format!("bandcamp lidarr scan trigger failed: {e}");
+                            let _ = state.db.finish_download(dl_id, "failed", Some(&msg));
+                            state.db.log_event("error", None, &msg);
                         }
                     }
                 }
                 Err(e) => {
+                    let msg = format!("bandcamp lidarr pull failed: {e}");
+                    let _ = state.db.finish_download(dl_id, "failed", Some(&msg));
                     state.db.log_event(
                         "error",
                         None,
-                        &format!(
-                            "bandcamp lidarr pull failed for '{} - {}': {e}",
-                            item.band_name, item.album_title
-                        ),
+                        &format!("{} ({} - {})", msg, item.band_name, item.album_title),
                     );
                 }
             }
@@ -1368,6 +1390,17 @@ pub async fn import_monitor_loop(state: AppState) {
                             .unwrap_or(false);
                         let imported_ok = if msg_says_imported {
                             true
+                        } else if dl.lidarr_album_id == 0 {
+                            // For manual Bandcamp -> Lidarr pulls not tracked in `albums`,
+                            // check whether Lidarr moved the audio files out of the staging dir.
+                            dl.import_path
+                                .as_deref()
+                                .map(|p| {
+                                    std::fs::read_dir(p)
+                                        .map(|mut rd| rd.next().is_none())
+                                        .unwrap_or(true)
+                                })
+                                .unwrap_or(false)
                         } else {
                             match state.lidarr.get_album(dl.lidarr_album_id).await {
                                 Ok(alb) => alb

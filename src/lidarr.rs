@@ -45,6 +45,7 @@ pub struct LidarrArtist {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumStatistics {
+    pub track_file_count: Option<i64>,
     pub percent_of_tracks: Option<f64>,
 }
 
@@ -189,6 +190,40 @@ impl LidarrClient {
             bail!("lidarr album/{album_id} returned {}", resp.status());
         }
         Ok(resp.json().await?)
+    }
+
+    /// Returns normalized `(artist, album)` pairs for every album in Lidarr that
+    /// already has at least one imported track file on disk.
+    pub async fn get_owned_album_keys(&self) -> Result<std::collections::HashSet<(String, String)>> {
+        let url = format!("{}/api/v1/album", self.base_url);
+        let resp = self
+            .http
+            .get(&url)
+            .header("X-Api-Key", &self.api_key)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            bail!("lidarr /api/v1/album returned {}", resp.status());
+        }
+        let albums: Vec<LidarrAlbum> = resp.json().await?;
+        let mut owned = std::collections::HashSet::new();
+        for alb in albums {
+            let has_files = alb
+                .statistics
+                .as_ref()
+                .and_then(|s| s.track_file_count)
+                .map(|c| c > 0)
+                .unwrap_or(false);
+            if has_files
+                && let Some(artist) = alb.artist.as_ref()
+            {
+                owned.insert((
+                    crate::matcher::normalize_text(&artist.artist_name),
+                    crate::matcher::normalize_text(&alb.title),
+                ));
+            }
+        }
+        Ok(owned)
     }
 
     pub async fn trigger_downloaded_albums_scan(&self, path: &str) -> Result<LidarrCommand> {

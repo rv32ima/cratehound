@@ -445,7 +445,9 @@ export function App() {
                   <tr key={d.id}>
                     <td>
                       <div>
-                        {d.artist_name} — {d.album_title}
+                        {d.artist_name || d.album_title
+                          ? `${d.artist_name} — ${d.album_title}`
+                          : d.directory}
                       </div>
                       {d.error_message && (
                         <div class="mono" style={{ color: "var(--err)" }}>
@@ -615,6 +617,32 @@ export function App() {
               )}
             </tbody>
           </table>
+
+          <div class="toolbar" style={{ marginTop: "12px", justifyContent: "flex-end" }}>
+            <div class="actions" style={{ alignItems: "center" }}>
+              <span class="muted mono">
+                page {bandcampPage + 1} / {Math.max(1, Math.ceil(bandcampTotal / bandcampPageSize))} ({bandcampTotal} albums)
+              </span>
+              <button
+                disabled={bandcampPage === 0}
+                onClick={() => {
+                  setBandcampPage((p) => Math.max(0, p - 1));
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+              >
+                prev
+              </button>
+              <button
+                disabled={(bandcampPage + 1) * bandcampPageSize >= bandcampTotal}
+                onClick={() => {
+                  setBandcampPage((p) => p + 1);
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+              >
+                next
+              </button>
+            </div>
+          </div>
         </>
       )}
 

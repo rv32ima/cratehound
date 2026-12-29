@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ pub struct BandcampClient {
 #[derive(Default)]
 struct BandcampCache {
     items: Vec<BandcampItem>,
+    lidarr_owned: HashSet<(String, String)>,
     last_sync: Option<DateTime<Utc>>,
     last_error: Option<String>,
 }
@@ -148,6 +149,10 @@ impl BandcampClient {
         self.cache.lock().unwrap().items.clone()
     }
 
+    pub fn set_lidarr_owned(&self, owned: HashSet<(String, String)>) {
+        self.cache.lock().unwrap().lidarr_owned = owned;
+    }
+
     pub fn library_dest_for(&self, item: &BandcampItem) -> PathBuf {
         self.cfg
             .music_dir
@@ -179,7 +184,13 @@ impl BandcampClient {
             .take(limit)
             .map(|it| {
                 let dest = self.library_dest_for(it);
-                let in_library = dest.exists();
+                let norm_artist = crate::matcher::normalize_text(&it.band_name);
+                let norm_title = crate::matcher::normalize_text(&it.album_title);
+                let in_library = dest.exists()
+                    || cache
+                        .lidarr_owned
+                        .contains(&(norm_artist.clone(), norm_title.clone()))
+                    || disk_album_dir_exists(&self.cfg.music_dir, &it.band_name, &norm_title);
                 BandcampCollectionEntry {
                     item_key: it.item_key.clone(),
                     band_name: it.band_name.clone(),
@@ -470,6 +481,24 @@ pub fn sanitize_path_segment(name: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// Checks if `<music_dir>/<Artist>/` contains an album folder matching `norm_title`
+/// (ignoring Lidarr's `(YYYY)` suffix via `normalize_text`).
+fn disk_album_dir_exists(music_dir: &Path, artist: &str, norm_title: &str) -> bool {
+    let artist_dir = music_dir.join(sanitize_path_segment(artist));
+    let Ok(entries) = fs::read_dir(&artist_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if entry.path().is_dir()
+            && let Some(name) = entry.file_name().to_str()
+            && crate::matcher::normalize_text(name) == norm_title
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
