@@ -1456,13 +1456,30 @@ pub async fn import_monitor_loop(state: AppState) {
                                                     .unwrap_or(false)
                                             })
                                             .count();
-                                        if let Some(aid) = artist_id
+                                        let effective_artist_id = artist_id.or_else(|| {
+                                            mi.items
+                                                .iter()
+                                                .find_map(|it| it.artist.as_ref().map(|a| a.id))
+                                        });
+                                        let effective_album_id = if dl.lidarr_album_id > 0 {
+                                            Some(dl.lidarr_album_id)
+                                        } else {
+                                            mi.items
+                                                .iter()
+                                                .find_map(|it| it.album.as_ref().map(|a| a.id))
+                                        };
+                                        if let (Some(aid), Some(albid)) =
+                                            (effective_artist_id, effective_album_id)
                                             && matched_files > 0
                                             && only_soft_rejections
-                                            && !dl.error_message.as_deref().unwrap_or("").contains("manual_import_retry")
+                                            && !dl
+                                                .error_message
+                                                .as_deref()
+                                                .unwrap_or("")
+                                                .contains("manual_import_retry")
                                             && let Ok(mi_cmd) = state
                                                 .lidarr
-                                                .trigger_manual_import(aid, dl.lidarr_album_id, &mi.items)
+                                                .trigger_manual_import(aid, albid, &mi.items)
                                                 .await
                                         {
                                             let _ = state
@@ -1470,7 +1487,7 @@ pub async fn import_monitor_loop(state: AppState) {
                                                 .set_download_manual_importing(dl.id, path, mi_cmd.id);
                                             state.db.log_event(
                                                 "info",
-                                                Some(dl.lidarr_album_id),
+                                                Some(albid),
                                                 &format!(
                                                     "DownloadedAlbumsScan did not import; retrying via ManualImport ({matched_files}/{} files matched)",
                                                     mi.file_count

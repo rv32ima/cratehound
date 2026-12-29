@@ -87,7 +87,8 @@ struct RawCollectionItem {
 impl BandcampClient {
     pub fn new(cfg: BandcampConfig) -> Result<Self> {
         let http = Client::builder()
-            .timeout(Duration::from_secs(60))
+            .connect_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(600))
             .user_agent("cratehound/0.1 (+https://github.com/rv32ima/cratehound)")
             .build()?;
         Ok(Self {

@@ -70,10 +70,17 @@ pub struct LidarrCommand {
 #[serde(rename_all = "camelCase")]
 pub struct ManualImportItem {
     pub path: Option<String>,
+    pub artist: Option<ManualImportRef>,
+    pub album: Option<ManualImportRef>,
     pub album_release_id: Option<i64>,
     pub tracks: Option<Vec<ManualImportTrack>>,
     pub quality: Option<serde_json::Value>,
     pub rejections: Option<Vec<ManualImportRejection>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ManualImportRef {
+    pub id: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
