@@ -664,6 +664,41 @@ impl Database {
         Ok(())
     }
 
+    /// Marks in-process downloads (`tidal`, `bandcamp`) left in `downloading` state
+    /// after a process restart as `failed` and resets their albums to `wanted` so
+    /// concurrency slots are never wedged across restarts.
+    pub fn recover_orphaned_downloads(&self) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, lidarr_album_id FROM downloads WHERE status = 'downloading' AND source IN ('tidal', 'bandcamp')",
+        )?;
+        let orphaned: Vec<(i64, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+
+        for (dl_id, album_id) in &orphaned {
+            conn.execute(
+                "UPDATE downloads SET status = 'failed', completed_at = ?1, error_message = 'interrupted by cratehound restart' WHERE id = ?2",
+                params![now, dl_id],
+            )?;
+            if *album_id > 0 {
+                conn.execute(
+                    "UPDATE albums SET status = 'wanted', next_eligible_at = NULL, last_error = 'download interrupted by restart; requeued', updated_at = ?1 WHERE lidarr_album_id = ?2 AND status = 'downloading'",
+                    params![now, album_id],
+                )?;
+            }
+        }
+        let count = orphaned.len();
+        drop(conn);
+        if count > 0 {
+            self.notify();
+        }
+        Ok(count)
+    }
+
     pub fn status_counts(&self) -> Result<StatusCounts> {
         let conn = self.conn.lock().unwrap();
         let mut counts = StatusCounts {

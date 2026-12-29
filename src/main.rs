@@ -53,6 +53,13 @@ async fn main() -> Result<()> {
     if recovered > 0 {
         info!(recovered, "recovered albums stuck in searching state");
     }
+    let recovered_dls = db.recover_orphaned_downloads()?;
+    if recovered_dls > 0 {
+        info!(
+            recovered_dls,
+            "recovered orphaned in-process downloads from prior restart"
+        );
+    }
 
     let lidarr = LidarrClient::new(cfg.lidarr.url.clone(), cfg.lidarr_api_key()?)?;
     let slskd = if cfg.slskd.enabled {
