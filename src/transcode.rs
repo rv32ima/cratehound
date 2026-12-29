@@ -28,26 +28,27 @@ pub struct AlbumSpectralReport {
     pub summary: String,
 }
 
-/// Inspects FLAC files in `dir` (and 1 level of disc subdirectories) for lossy-to-FLAC
-/// spectral brickwall cutoffs. Non-FLAC albums pass through cleanly.
+/// Inspects lossless audio files (FLAC, WAV, AIFF, ALAC) in `dir` (and 1 level of
+/// disc subdirectories) for lossy-to-lossless spectral brickwall cutoffs. Lossy
+/// albums (MP3/OGG/etc.) pass through cleanly.
 pub fn analyze_album_dir(dir: &Path, cfg: &TranscodeCheckConfig) -> Result<AlbumSpectralReport> {
-    let mut flacs = collect_flac_files(dir)?;
-    flacs.sort();
+    let mut files = collect_lossless_files(dir)?;
+    files.sort();
 
-    if flacs.is_empty() {
+    if files.is_empty() {
         return Ok(AlbumSpectralReport {
             suspected_transcode: false,
-            summary: "no flac files to analyze".to_string(),
+            summary: "no lossless files to analyze".to_string(),
         });
     }
 
-    let chosen = pick_evenly_spaced(&flacs, cfg.sample_tracks.max(1));
+    let chosen = pick_evenly_spaced(&files, cfg.sample_tracks.max(1));
     let mut conclusive = 0usize;
     let mut suspected = 0usize;
     let mut cutoffs = Vec::new();
 
     for path in &chosen {
-        match analyze_flac_file(path, cfg) {
+        match analyze_lossless_file(path, cfg) {
             Ok(TrackVerdict::Lossless) => conclusive += 1,
             Ok(TrackVerdict::Inconclusive) => {}
             Ok(TrackVerdict::SuspectedTranscode { cutoff_hz }) => {
@@ -56,7 +57,7 @@ pub fn analyze_album_dir(dir: &Path, cfg: &TranscodeCheckConfig) -> Result<Album
                 cutoffs.push(cutoff_hz);
             }
             Err(e) => {
-                tracing::debug!(path = %path.display(), error = %e, "skipping unreadable flac during spectral check");
+                tracing::debug!(path = %path.display(), error = %e, "skipping unreadable lossless file during spectral check");
             }
         }
     }
@@ -70,7 +71,7 @@ pub fn analyze_album_dir(dir: &Path, cfg: &TranscodeCheckConfig) -> Result<Album
 
     let summary = if is_fake {
         format!(
-            "suspected fake FLAC: brickwall cutoff ~{:.1} kHz on {}/{} sampled tracks",
+            "suspected fake lossless: brickwall cutoff ~{:.1} kHz on {}/{} sampled tracks",
             avg_cutoff.unwrap_or(0.0) / 1000.0,
             suspected,
             conclusive
@@ -89,7 +90,7 @@ pub fn analyze_album_dir(dir: &Path, cfg: &TranscodeCheckConfig) -> Result<Album
     })
 }
 
-fn collect_flac_files(root: &Path) -> Result<Vec<PathBuf>> {
+fn collect_lossless_files(root: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     if !root.exists() {
         return Ok(out);
@@ -97,14 +98,14 @@ fn collect_flac_files(root: &Path) -> Result<Vec<PathBuf>> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_file() && is_candidate_flac(&path) {
+        if path.is_file() && is_candidate_lossless(&path) {
             out.push(path);
         } else if path.is_dir()
             && let Ok(sub) = fs::read_dir(&path)
         {
             for sub_entry in sub.flatten() {
                 let sp = sub_entry.path();
-                if sp.is_file() && is_candidate_flac(&sp) {
+                if sp.is_file() && is_candidate_lossless(&sp) {
                     out.push(sp);
                 }
             }
@@ -113,11 +114,16 @@ fn collect_flac_files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-fn is_candidate_flac(path: &Path) -> bool {
+fn is_candidate_lossless(path: &Path) -> bool {
     let ext_ok = path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("flac"))
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "flac" | "wav" | "aiff" | "aif" | "alac"
+            )
+        })
         .unwrap_or(false);
     if !ext_ok {
         return false;
@@ -140,11 +146,13 @@ fn pick_evenly_spaced<T: Clone>(items: &[T], count: usize) -> Vec<T> {
     out
 }
 
-fn analyze_flac_file(path: &Path, cfg: &TranscodeCheckConfig) -> Result<TrackVerdict> {
+fn analyze_lossless_file(path: &Path, cfg: &TranscodeCheckConfig) -> Result<TrackVerdict> {
     let file = File::open(path).with_context(|| format!("failed opening {}", path.display()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
-    hint.with_extension("flac");
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(&ext.to_ascii_lowercase());
+    }
 
     let probed = symphonia::default::get_probe().format(
         &hint,
@@ -155,7 +163,7 @@ fn analyze_flac_file(path: &Path, cfg: &TranscodeCheckConfig) -> Result<TrackVer
     let mut format = probed.format;
     let track = format
         .default_track()
-        .ok_or_else(|| anyhow::anyhow!("no default track in flac"))?;
+        .ok_or_else(|| anyhow::anyhow!("no default track in audio file"))?;
     let sample_rate = track
         .codec_params
         .sample_rate
