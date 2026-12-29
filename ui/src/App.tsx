@@ -461,8 +461,13 @@ export function App() {
                         )}
                       </td>
                       <td>
-                        <span class={`badge ${d.source}`}>{d.source}</span>{" "}
-                        <span>{d.username}</span>
+                        <span class={`badge ${d.source}`}>{d.source}</span>
+                        {d.username && d.username !== d.source && (
+                          <>
+                            {" "}
+                            <span>{d.username}</span>
+                          </>
+                        )}
                         <div class="muted path">
                           {d.directory.startsWith("https://bandcamp.com/download?")
                             ? "bandcamp collection"
@@ -484,7 +489,7 @@ export function App() {
                             </div>
                           </div>
                         ) : (
-                          <span class="muted">{d.status}</span>
+                          <span class="muted">—</span>
                         )}
                       </td>
                       <td class="num">{new Date(d.started_at).toLocaleString()}</td>
