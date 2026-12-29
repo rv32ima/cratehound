@@ -149,19 +149,21 @@ export function App() {
 
   return (
     <div class="shell">
-      <header>
-        <div class="brand" style={{ alignItems: "center" }}>
+      <header class="topbar">
+        <div class="brand">
           <Logo size={36} />
-          <h1>cratehound</h1>
-          <span>
-            sources: {status ? status.sources.join(" -> ") : "..."}
-          </span>
-          <span class="mono" style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+          <div>
+            <div class="brand-name">cratehound</div>
+            <div class="brand-sub">
+              {status ? status.sources.join(" -> ") : "..."}
+            </div>
+          </div>
+        </div>
+        <div class="status-strip">
+          <span class="status-item">
             <span class={`dot ${wsConnected ? "ok" : "warn"}`} />
             {wsConnected ? "live" : "reconnecting"}
           </span>
-        </div>
-        <div class="actions">
           <button onClick={triggerSync}>sync lidarr</button>
           {status?.bandcamp?.enabled && (
             <button
@@ -358,154 +360,158 @@ export function App() {
             </select>
           </div>
 
-          <table>
-            <thead>
-              <tr>
-                <th>artist / album</th>
-                <th>status</th>
-                <th>tracks</th>
-                <th>attempts</th>
-                <th>next eligible</th>
-                <th>last note</th>
-              </tr>
-            </thead>
-            <tbody>
-              {albums.length === 0 ? (
+          <div class="table-wrap">
+            <table>
+              <thead>
                 <tr>
-                  <td colSpan={6} class="muted">
-                    no albums match current filter
-                  </td>
+                  <th>artist / album</th>
+                  <th>status</th>
+                  <th>tracks</th>
+                  <th>attempts</th>
+                  <th>next eligible</th>
+                  <th>last note</th>
                 </tr>
-              ) : (
-                albums.map((a) => (
-                  <tr
-                    key={a.lidarr_album_id}
-                    class="clickable"
-                    onClick={() => setSelectedAlbumId(a.lidarr_album_id)}
-                  >
-                    <td>
-                      <div>
-                        <strong>{a.artist_name}</strong> — {a.album_title}
-                      </div>
-                      {a.manual_priority && (
-                        <span class="mono" style={{ color: "var(--accent)" }}>
-                          priority queued
-                        </span>
-                      )}
+              </thead>
+              <tbody>
+                {albums.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} class="muted">
+                      no albums match current filter
                     </td>
-                    <td>
-                      <span class={`badge ${a.status}`}>{a.status}</span>
-                    </td>
-                    <td class="mono">{a.track_count}</td>
-                    <td class="mono">{a.search_attempts}</td>
-                    <td class="mono muted">
-                      {a.next_eligible_at
-                        ? new Date(a.next_eligible_at).toLocaleString()
-                        : "now"}
-                    </td>
-                    <td class="mono muted">{a.last_error ?? "—"}</td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  albums.map((a) => (
+                    <tr
+                      key={a.lidarr_album_id}
+                      class="clickable"
+                      onClick={() => setSelectedAlbumId(a.lidarr_album_id)}
+                    >
+                      <td>
+                        <div>
+                          <strong>{a.artist_name}</strong> — {a.album_title}
+                        </div>
+                        {a.manual_priority && (
+                          <span style={{ color: "var(--accent)", fontSize: "12px" }}>
+                            priority queued
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <span class={`badge ${a.status}`}>{a.status}</span>
+                      </td>
+                      <td class="num">{a.track_count}</td>
+                      <td class="num">{a.search_attempts}</td>
+                      <td class="num">
+                        {a.next_eligible_at
+                          ? new Date(a.next_eligible_at).toLocaleString()
+                          : "now"}
+                      </td>
+                      <td class="muted path">{a.last_error ?? "—"}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
 
       {tab === "downloads" && (
-        <table>
-          <thead>
-            <tr>
-              <th>album</th>
-              <th>source / peer</th>
-              <th>status</th>
-              <th>progress</th>
-              <th>started</th>
-              <th>action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {downloads.length === 0 ? (
+        <div class="table-wrap">
+          <table>
+            <thead>
               <tr>
-                <td colSpan={6} class="muted">
-                  no downloads yet
-                </td>
+                <th>album</th>
+                <th>source / peer</th>
+                <th>status</th>
+                <th>progress</th>
+                <th>started</th>
+                <th>action</th>
               </tr>
-            ) : (
-              downloads.map((d) => {
-                const pct =
-                  d.bytes_total > 0
-                    ? Math.min(100, Math.round((d.bytes_transferred / d.bytes_total) * 100))
-                    : d.status === "imported"
-                      ? 100
-                      : 0;
-                const canReimport =
-                  d.status === "failed" || d.status === "completed";
-                return (
-                  <tr key={d.id}>
-                    <td>
-                      <div>
-                        {d.artist_name || d.album_title
-                          ? `${d.artist_name} — ${d.album_title}`
-                          : d.directory}
-                      </div>
-                      {d.error_message && (
-                        <div class="mono" style={{ color: "var(--err)" }}>
-                          {d.error_message}
-                        </div>
-                      )}
-                    </td>
-                    <td>
-                      <span class={`badge ${d.source}`}>{d.source}</span>{" "}
-                      <span class="mono">{d.username}</span>
-                      <div class="muted mono">
-                        {d.directory.startsWith("https://bandcamp.com/download?")
-                          ? "bandcamp collection"
-                          : d.directory}
-                      </div>
-                    </td>
-                    <td>
-                      <span class={`badge ${d.status}`}>{d.status}</span>
-                    </td>
-                    <td>
-                      {d.bytes_total > 0 ? (
+            </thead>
+            <tbody>
+              {downloads.length === 0 ? (
+                <tr>
+                  <td colSpan={6} class="muted">
+                    no downloads yet
+                  </td>
+                </tr>
+              ) : (
+                downloads.map((d) => {
+                  const pct =
+                    d.bytes_total > 0
+                      ? Math.min(100, Math.round((d.bytes_transferred / d.bytes_total) * 100))
+                      : d.status === "imported"
+                        ? 100
+                        : 0;
+                  const canReimport =
+                    d.status === "failed" || d.status === "completed";
+                  return (
+                    <tr key={d.id}>
+                      <td>
                         <div>
-                          <div class="progress-bar">
-                            <div class="progress-fill" style={{ width: `${pct}%` }} />
-                          </div>
-                          <div class="mono muted">
-                            {pct}% ({(d.bytes_transferred / 1e6).toFixed(1)} /{" "}
-                            {(d.bytes_total / 1e6).toFixed(1)} MB)
-                          </div>
+                          {d.artist_name || d.album_title
+                            ? `${d.artist_name} — ${d.album_title}`
+                            : d.directory}
                         </div>
-                      ) : (
-                        <span class="mono muted">{d.status}</span>
-                      )}
-                    </td>
-                    <td class="mono muted">{new Date(d.started_at).toLocaleString()}</td>
-                    <td>
-                      {canReimport && (
-                        <button
-                          onClick={async () => {
-                            try {
-                              await api.reimportDownload(d.id);
-                              showToast(`reimporting ${d.album_title}`);
-                              refresh();
-                            } catch (e) {
-                              showToast(`reimport failed: ${e}`);
-                            }
-                          }}
-                        >
-                          reimport
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
+                        {d.error_message && (
+                          <div class="path" style={{ color: "var(--err)", fontSize: "12px" }}>
+                            {d.error_message}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <span class={`badge ${d.source}`}>{d.source}</span>{" "}
+                        <span>{d.username}</span>
+                        <div class="muted path">
+                          {d.directory.startsWith("https://bandcamp.com/download?")
+                            ? "bandcamp collection"
+                            : d.directory}
+                        </div>
+                      </td>
+                      <td>
+                        <span class={`badge ${d.status}`}>{d.status}</span>
+                      </td>
+                      <td>
+                        {d.bytes_total > 0 ? (
+                          <div>
+                            <div class="progress-bar">
+                              <div class="progress-fill" style={{ width: `${pct}%` }} />
+                            </div>
+                            <div class="muted num">
+                              {pct}% ({(d.bytes_transferred / 1e6).toFixed(1)} /{" "}
+                              {(d.bytes_total / 1e6).toFixed(1)} MB)
+                            </div>
+                          </div>
+                        ) : (
+                          <span class="muted">{d.status}</span>
+                        )}
+                      </td>
+                      <td class="num">{new Date(d.started_at).toLocaleString()}</td>
+                      <td>
+                        {canReimport && (
+                          <button
+                            onClick={async () => {
+                              try {
+                                await api.reimportDownload(d.id);
+                                showToast(`reimporting ${d.album_title}`);
+                                refresh();
+                              } catch (e) {
+                                showToast(`reimport failed: ${e}`);
+                              }
+                            }}
+                          >
+                            reimport
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {tab === "bandcamp" && (
@@ -520,7 +526,7 @@ export function App() {
               }}
             />
             <div class="actions" style={{ marginLeft: "auto", alignItems: "center" }}>
-              <span class="muted mono">
+              <span class="muted">
                 page {bandcampPage + 1} / {Math.max(1, Math.ceil(bandcampTotal / bandcampPageSize))} ({bandcampTotal} albums)
               </span>
               <button
@@ -538,92 +544,94 @@ export function App() {
             </div>
           </div>
 
-          <table>
-            <thead>
-              <tr>
-                <th>artist / album</th>
-                <th>tracks</th>
-                <th>library</th>
-                <th>action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {bandcampItems.length === 0 ? (
+          <div class="table-wrap">
+            <table>
+              <thead>
                 <tr>
-                  <td colSpan={4} class="muted">
-                    no bandcamp albums match
-                  </td>
+                  <th>artist / album</th>
+                  <th>tracks</th>
+                  <th>library</th>
+                  <th>action</th>
                 </tr>
-              ) : (
-                bandcampItems.map((it) => (
-                  <tr key={it.item_key}>
-                    <td>
-                      <div>
-                        <strong>{it.band_name}</strong> —{" "}
-                        {it.item_url ? (
-                          <a
-                            href={it.item_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{ color: "var(--text)" }}
-                          >
-                            {it.album_title}
-                          </a>
-                        ) : (
-                          it.album_title
-                        )}
-                      </div>
-                      <div class="mono muted">{it.library_path}</div>
-                    </td>
-                    <td class="mono">{it.num_tracks ?? "—"}</td>
-                    <td>
-                      <div class="actions">
-                        {it.is_preorder && <span class="badge searching">preorder</span>}
-                        {it.in_library ? (
-                          <span class="badge imported">in library</span>
-                        ) : (
-                          <span class="badge backoff">not pulled</span>
-                        )}
-                      </div>
-                    </td>
-                    <td>
-                      <div class="actions">
-                        <button
-                          class={it.in_library ? "" : "primary"}
-                          onClick={async () => {
-                            try {
-                              await api.pullBandcamp(it.item_key, "lidarr");
-                              showToast(`pulling ${it.album_title} via lidarr`);
-                            } catch (e) {
-                              showToast(`pull failed: ${e}`);
-                            }
-                          }}
-                        >
-                          pull via lidarr
-                        </button>
-                        <button
-                          onClick={async () => {
-                            try {
-                              const res = await api.pullBandcamp(it.item_key, "direct");
-                              showToast(`pulling directly to ${res.destination}`);
-                            } catch (e) {
-                              showToast(`pull failed: ${e}`);
-                            }
-                          }}
-                        >
-                          {it.in_library ? "re-pull direct" : "pull direct"}
-                        </button>
-                      </div>
+              </thead>
+              <tbody>
+                {bandcampItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} class="muted">
+                      no bandcamp albums match
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  bandcampItems.map((it) => (
+                    <tr key={it.item_key}>
+                      <td>
+                        <div>
+                          <strong>{it.band_name}</strong> —{" "}
+                          {it.item_url ? (
+                            <a
+                              href={it.item_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ color: "var(--text)" }}
+                            >
+                              {it.album_title}
+                            </a>
+                          ) : (
+                            it.album_title
+                          )}
+                        </div>
+                        <div class="muted path">{it.library_path}</div>
+                      </td>
+                      <td class="num">{it.num_tracks ?? "—"}</td>
+                      <td>
+                        <div class="actions">
+                          {it.is_preorder && <span class="badge searching">preorder</span>}
+                          {it.in_library ? (
+                            <span class="badge imported">in library</span>
+                          ) : (
+                            <span class="badge backoff">not pulled</span>
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        <div class="actions">
+                          <button
+                            class={it.in_library ? "" : "primary"}
+                            onClick={async () => {
+                              try {
+                                await api.pullBandcamp(it.item_key, "lidarr");
+                                showToast(`pulling ${it.album_title} via lidarr`);
+                              } catch (e) {
+                                showToast(`pull failed: ${e}`);
+                              }
+                            }}
+                          >
+                            pull via lidarr
+                          </button>
+                          <button
+                            onClick={async () => {
+                              try {
+                                const res = await api.pullBandcamp(it.item_key, "direct");
+                                showToast(`pulling directly to ${res.destination}`);
+                              } catch (e) {
+                                showToast(`pull failed: ${e}`);
+                              }
+                            }}
+                          >
+                            {it.in_library ? "re-pull direct" : "pull direct"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
 
           <div class="toolbar" style={{ marginTop: "12px", justifyContent: "flex-end" }}>
             <div class="actions" style={{ alignItems: "center" }}>
-              <span class="muted mono">
+              <span class="muted">
                 page {bandcampPage + 1} / {Math.max(1, Math.ceil(bandcampTotal / bandcampPageSize))} ({bandcampTotal} albums)
               </span>
               <button
@@ -681,83 +689,87 @@ export function App() {
             </button>
           </form>
 
-          <table>
-            <thead>
-              <tr>
-                <th>kind</th>
-                <th>username</th>
-                <th>directory</th>
-                <th>reason</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {denylist.length === 0 ? (
+          <div class="table-wrap">
+            <table>
+              <thead>
                 <tr>
-                  <td colSpan={5} class="muted">
-                    denylist is empty
-                  </td>
+                  <th>kind</th>
+                  <th>username</th>
+                  <th>directory</th>
+                  <th>reason</th>
+                  <th></th>
                 </tr>
-              ) : (
-                denylist.map((entry) => (
-                  <tr key={entry.id}>
-                    <td class="mono">{entry.kind}</td>
-                    <td class="mono">{entry.username}</td>
-                    <td class="mono muted">{entry.directory ?? "—"}</td>
-                    <td class="muted">{entry.reason}</td>
-                    <td>
-                      <button
-                        class="danger"
-                        onClick={async () => {
-                          await api.deleteDenylist(entry.id);
-                          showToast("removed from denylist");
-                          refresh();
-                        }}
-                      >
-                        remove
-                      </button>
+              </thead>
+              <tbody>
+                {denylist.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} class="muted">
+                      denylist is empty
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  denylist.map((entry) => (
+                    <tr key={entry.id}>
+                      <td>{entry.kind}</td>
+                      <td>{entry.username}</td>
+                      <td class="muted path">{entry.directory ?? "—"}</td>
+                      <td class="muted">{entry.reason}</td>
+                      <td>
+                        <button
+                          class="danger"
+                          onClick={async () => {
+                            await api.deleteDenylist(entry.id);
+                            showToast("removed from denylist");
+                            refresh();
+                          }}
+                        >
+                          remove
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
 
       {tab === "events" && (
-        <table>
-          <thead>
-            <tr>
-              <th>time</th>
-              <th>level</th>
-              <th>message</th>
-            </tr>
-          </thead>
-          <tbody>
-            {events.map((ev) => (
-              <tr key={ev.id}>
-                <td class="mono muted" style={{ whiteSpace: "nowrap" }}>
-                  {new Date(ev.created_at).toLocaleString()}
-                </td>
-                <td>
-                  <span
-                    class={`badge ${
-                      ev.level === "error"
-                        ? "failed"
-                        : ev.level === "warn"
-                          ? "downloading"
-                          : "wanted"
-                    }`}
-                  >
-                    {ev.level}
-                  </span>
-                </td>
-                <td class="mono">{ev.message}</td>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>time</th>
+                <th>level</th>
+                <th>message</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {events.map((ev) => (
+                <tr key={ev.id}>
+                  <td class="num">
+                    {new Date(ev.created_at).toLocaleString()}
+                  </td>
+                  <td>
+                    <span
+                      class={`badge ${
+                        ev.level === "error"
+                          ? "failed"
+                          : ev.level === "warn"
+                            ? "downloading"
+                            : "wanted"
+                      }`}
+                    >
+                      {ev.level}
+                    </span>
+                  </td>
+                  <td class="path">{ev.message}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {selectedAlbumId !== null && (

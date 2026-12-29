@@ -70,13 +70,13 @@ export function AlbumModal({
             <h2>
               {album.artist_name} — {album.album_title}
             </h2>
-            <div class="muted mono" style={{ marginTop: "4px" }}>
+            <div class="muted" style={{ marginTop: "4px" }}>
               lidarr #{album.lidarr_album_id} · {album.track_count} tracks · attempts:{" "}
               {album.search_attempts} ·{" "}
               <span class={`badge ${album.status}`}>{album.status}</span>
             </div>
             {album.last_error && (
-              <div class="mono" style={{ color: "var(--err)", marginTop: "6px" }}>
+              <div class="path" style={{ color: "var(--err)", marginTop: "6px", fontSize: "12px" }}>
                 {album.last_error}
               </div>
             )}
@@ -158,104 +158,106 @@ export function AlbumModal({
         {candidates.length === 0 ? (
           <div class="muted">no cached candidates yet</div>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>source</th>
-                <th>peer / release</th>
-                <th>format</th>
-                <th>match</th>
-                <th>score</th>
-                <th>action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {candidates.map((c) => (
-                <tr key={c.id}>
-                  <td>
-                    <span class={`badge ${c.source}`}>{c.source}</span>
-                  </td>
-                  <td>
-                    <div class="mono">{c.username}</div>
-                    <div class="muted mono" style={{ wordBreak: "break-all" }}>
-                      {c.directory}
-                    </div>
-                    {c.rejected_reason && (
-                      <div class="mono" style={{ color: "var(--err)" }}>
-                        rejected: {c.rejected_reason}
-                      </div>
-                    )}
-                  </td>
-                  <td class="mono">
-                    {c.format_summary}
-                    <div class="muted">
-                      {c.total_files} files
-                      {c.total_bytes > 0 ? ` · ${(c.total_bytes / 1e6).toFixed(1)} MB` : ""}
-                    </div>
-                  </td>
-                  <td class="mono">
-                    {(c.track_match_ratio * 100).toFixed(0)}%
-                    {c.source === "slskd" && (
-                      <div class="muted">
-                        {(c.upload_speed / 1e6).toFixed(2)} MB/s · q:{c.queue_length}
-                        {c.has_free_slot ? " · free" : ""}
-                      </div>
-                    )}
-                  </td>
-                  <td class="mono">{c.score.toFixed(1)}</td>
-                  <td>
-                    <button
-                      class={c.selected ? "primary" : ""}
-                      disabled={busy}
-                      onClick={() =>
-                        runAction(
-                          () => api.grabCandidate(c.id),
-                          `grabbed candidate from ${c.username}`
-                        )
-                      }
-                    >
-                      {c.selected ? "re-grab" : "grab"}
-                    </button>
-                  </td>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>source</th>
+                  <th>peer / release</th>
+                  <th>format</th>
+                  <th>match</th>
+                  <th>score</th>
+                  <th>action</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {candidates.map((c) => (
+                  <tr key={c.id}>
+                    <td>
+                      <span class={`badge ${c.source}`}>{c.source}</span>
+                    </td>
+                    <td>
+                      <div>{c.username}</div>
+                      <div class="muted path">{c.directory}</div>
+                      {c.rejected_reason && (
+                        <div class="path" style={{ color: "var(--err)", fontSize: "12px" }}>
+                          rejected: {c.rejected_reason}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {c.format_summary}
+                      <div class="muted">
+                        {c.total_files} files
+                        {c.total_bytes > 0 ? ` · ${(c.total_bytes / 1e6).toFixed(1)} MB` : ""}
+                      </div>
+                    </td>
+                    <td class="num">
+                      {(c.track_match_ratio * 100).toFixed(0)}%
+                      {c.source === "slskd" && (
+                        <div class="muted">
+                          {(c.upload_speed / 1e6).toFixed(2)} MB/s · q:{c.queue_length}
+                          {c.has_free_slot ? " · free" : ""}
+                        </div>
+                      )}
+                    </td>
+                    <td class="num">{c.score.toFixed(1)}</td>
+                    <td>
+                      <button
+                        class={c.selected ? "primary" : ""}
+                        disabled={busy}
+                        onClick={() =>
+                          runAction(
+                            () => api.grabCandidate(c.id),
+                            `grabbed candidate from ${c.username}`
+                          )
+                        }
+                      >
+                        {c.selected ? "re-grab" : "grab"}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
 
         <div class="section-title">search history ({searches.length})</div>
         {searches.length === 0 ? (
           <div class="muted">never searched</div>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>when</th>
-                <th>source</th>
-                <th>query</th>
-                <th>results</th>
-                <th>outcome</th>
-              </tr>
-            </thead>
-            <tbody>
-              {searches.map((s) => (
-                <tr key={s.id}>
-                  <td class="mono muted">{new Date(s.started_at).toLocaleString()}</td>
-                  <td>
-                    <span class={`badge ${s.source}`}>{s.source}</span>
-                  </td>
-                  <td class="mono">{s.query}</td>
-                  <td class="mono">
-                    {s.response_count} resp / {s.candidate_count} cand
-                  </td>
-                  <td class="mono">
-                    {s.outcome}
-                    {s.error_message ? ` (${s.error_message})` : ""}
-                  </td>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>when</th>
+                  <th>source</th>
+                  <th>query</th>
+                  <th>results</th>
+                  <th>outcome</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {searches.map((s) => (
+                  <tr key={s.id}>
+                    <td class="num">{new Date(s.started_at).toLocaleString()}</td>
+                    <td>
+                      <span class={`badge ${s.source}`}>{s.source}</span>
+                    </td>
+                    <td class="path">{s.query}</td>
+                    <td class="num">
+                      {s.response_count} resp / {s.candidate_count} cand
+                    </td>
+                    <td class="path">
+                      {s.outcome}
+                      {s.error_message ? ` (${s.error_message})` : ""}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>
