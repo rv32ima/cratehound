@@ -570,6 +570,59 @@ impl Database {
         Ok(next_eligible)
     }
 
+    pub fn defer_album(
+        &self,
+        lidarr_album_id: i64,
+        defer_secs: i64,
+        reason: &str,
+    ) -> Result<()> {
+        let now = Utc::now();
+        let next_eligible = now + Duration::seconds(defer_secs.max(30));
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            UPDATE albums
+            SET status = 'wanted',
+                next_eligible_at = ?1,
+                manual_priority = 0,
+                last_error = ?2,
+                updated_at = ?3
+            WHERE lidarr_album_id = ?4
+            "#,
+            params![
+                next_eligible.to_rfc3339(),
+                reason,
+                now.to_rfc3339(),
+                lidarr_album_id
+            ],
+        )?;
+        drop(conn);
+        self.notify();
+        Ok(())
+    }
+
+    pub fn had_recent_source_no_match(
+        &self,
+        lidarr_album_id: i64,
+        source: &str,
+        within_secs: i64,
+    ) -> Result<bool> {
+        let cutoff = (Utc::now() - Duration::seconds(within_secs)).to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row(
+            r#"
+            SELECT COUNT(*) FROM search_history
+            WHERE lidarr_album_id = ?1
+              AND source = ?2
+              AND outcome = 'no_match'
+              AND started_at >= ?3
+            "#,
+            params![lidarr_album_id, source, cutoff],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     pub fn mark_album_searched(&self, lidarr_album_id: i64) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();

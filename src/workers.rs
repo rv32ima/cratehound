@@ -835,6 +835,16 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                 if !state.tidal.is_enabled() {
                     continue;
                 }
+                // Avoid hammering Tidal repeatedly for an album we already know isn't on Tidal
+                // while waiting for slskd cooldown/reconnection.
+                if !album.manual_priority
+                    && state
+                        .db
+                        .had_recent_source_no_match(album.lidarr_album_id, "tidal", 6 * 3600)
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
                 if state.limiter.try_acquire_tidal_slot().is_err() {
                     return Ok(());
                 }
@@ -947,17 +957,17 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                 match slskd.is_connected_and_logged_in().await {
                     Ok(true) => {}
                     Ok(false) => {
-                        warn!("slskd is not connected/logged into soulseek; skipping search");
+                        warn!("slskd is not connected/logged into soulseek; deferring album");
                         state.notifier.notify(
                             "slskd_disconnected",
                             AlertSeverity::Warn,
                             "Soulseek (slskd) disconnected",
                             "slskd is not connected or logged into Soulseek; searches are paused until it reconnects.",
                         );
-                        state.db.set_album_status(
+                        state.db.defer_album(
                             album.lidarr_album_id,
-                            "wanted",
-                            Some("waiting for slskd connection"),
+                            600,
+                            "waiting for slskd connection",
                         )?;
                         return Ok(());
                     }
@@ -969,23 +979,24 @@ async fn process_album_search(state: &AppState, album: &AlbumRecord) -> Result<(
                             "slskd unreachable",
                             &format!("Failed to reach slskd API: {e}"),
                         );
-                        state.db.set_album_status(
+                        state.db.defer_album(
                             album.lidarr_album_id,
-                            "wanted",
-                            Some("slskd unreachable"),
+                            600,
+                            "slskd unreachable",
                         )?;
                         return Ok(());
                     }
                 }
 
                 // Enforce strict Soulseek rate limit.
-                if let Err(_reason) = state.limiter.try_acquire_slskd_slot() {
-                    // Revert status back to wanted so we pick it up once cooldown passes.
-                    if album.status != "wanted" {
-                        let _ = state.db.set_album_status(album.lidarr_album_id, &album.status, None);
-                    } else {
-                        let _ = state.db.set_album_status(album.lidarr_album_id, "wanted", None);
-                    }
+                if let Err(reason) = state.limiter.try_acquire_slskd_slot() {
+                    // Defer briefly so the worker can keep pulling other albums via Bandcamp/Tidal
+                    // instead of looping on this album while slskd cools down.
+                    state.db.defer_album(
+                        album.lidarr_album_id,
+                        600,
+                        &format!("waiting for slskd rate budget ({reason})"),
+                    )?;
                     return Ok(());
                 }
 
